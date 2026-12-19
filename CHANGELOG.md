@@ -1,0 +1,33 @@
+# Changelog
+
+All notable changes to `mcp-keepalive` are documented here.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- Repository polish: release/scorecard/CodeQL workflows, architecture docs,
+  examples, logo, `CITATION.cff`, and community health files.
+
+## [0.1.0] - 2026-12-19
+
+Initial release.
+
+### Added
+
+- Transparent stdio proxy for any MCP server command — prefix your existing command with `mcp-keepalive --`, no config file and no code changes.
+- Crash recovery with exponential backoff (100 ms → 5 s cap) on upstream EOF, failed writes, and unanswered heartbeat pings.
+- Session rehydration: the `initialize` handshake is cached and replayed to the restarted process under an internal id, so the client never sees a duplicate response.
+- Buffered + in-flight request replay in original order after restart (at-least-once delivery; see README limitations).
+- `notifications/tools/list_changed` emitted after recovery so hot-reloaded servers expose new tools without a client restart.
+- Idle-only heartbeat pings (`--heartbeat-ms`, default 30 s) and OS sleep/wake detection via wall-clock vs monotonic-clock divergence.
+- Protocol-clean stdout: all logs go to stderr or `--log-file`; upstream stderr is forwarded into the log stream.
+- Clean shutdown on client disconnect, SIGINT, and SIGTERM; `kill_on_drop` prevents orphaned upstream servers.
+- CLI flags: `--max-retries`, `--heartbeat-ms`, `--buffer-timeout-ms`, `--log-file`.
+- Integration test with a mock MCP server that crashes mid-tool-call (`tests/crash_recovery.rs`); CI on Linux/macOS/Windows with fmt + clippy gates.
+
+[Unreleased]: https://github.com/raghavkhandal72-coder/mcp-keepalive/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/raghavkhandal72-coder/mcp-keepalive/releases/tag/v0.1.0

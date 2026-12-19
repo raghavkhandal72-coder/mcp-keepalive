@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "mcp-keepalive"
+abstract: "Zero-config hot-reload and session rehydration proxy for Model Context Protocol (MCP) servers: restarts crashed upstream servers, replays the MCP initialize handshake, and re-delivers buffered and in-flight requests so AI client sessions never notice."
+authors:
+  - given-names: RAGHAV
+    family-names: KHANDAL
+    alias: raghavkhandal72-coder
+repository-code: "https://github.com/raghavkhandal72-coder/mcp-keepalive"
+url: "https://github.com/raghavkhandal72-coder/mcp-keepalive"
+license: MIT
+version: 0.1.0
+keywords:
+  - mcp
+  - model-context-protocol
+  - proxy
+  - ai-agents
+  - rust
