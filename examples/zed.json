@@ -1,0 +1,11 @@
+{
+  "context_servers": {
+    "filesystem": {
+      "command": {
+        "path": "mcp-keepalive",
+        "args": ["--", "npx", "-y", "@modelcontextprotocol/server-filesystem", "/path/to/dir"],
+        "env": {}
+      }
+    }
+  }
+}
