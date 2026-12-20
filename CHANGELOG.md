@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `init --client claude|cursor|codex|vscode [--config PATH] [--dry-run]`:
+  1-command auto-setup that locates the client config, backs it up
+  (`<file>.bak-<timestamp>`), and wraps every MCP server command with
+  `mcp-keepalive --`. Idempotent (already-wrapped and remote servers
+  skipped), preserves all other fields, prints a diff summary.
+
 - `--record session.jsonl`: deterministic session recording — every
   JSON-RPC message in both directions plus spawn/crash/restart/
   request-replay lifecycle events, monotonic ms timestamps,

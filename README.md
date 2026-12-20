@@ -115,7 +115,14 @@ Zed configs + a crash-test mock server) ·
 
 ## 🚀 30-second quickstart
 
-Wrap any MCP server command:
+**1-command auto-setup** — wrap every MCP server already in your
+client config (backs the config up first, idempotent, `--dry-run` to preview):
+
+```sh
+mcp-keepalive init --client cursor   # or claude | codex | vscode
+```
+
+Or wrap any MCP server command manually:
 
 ```sh
 mcp-keepalive -- npx -y @modelcontextprotocol/server-filesystem /path/to/dir
