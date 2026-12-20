@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `tui --replay <session.jsonl> [--stats-file <path>]`: Codex-style
+  2-pane terminal viewer (ratatui) — session timeline with
+  crash/restart events, selected-event JSON, stats table,
+  `/` filter, Tab pane switch. Explicit human-only subcommand;
+  proxy mode stdout untouched. Non-TTY gives a clear error.
+
 - `init --client claude|cursor|codex|vscode [--config PATH] [--dry-run]`:
   1-command auto-setup that locates the client config, backs it up
   (`<file>.bak-<timestamp>`), and wraps every MCP server command with

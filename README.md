@@ -67,6 +67,7 @@ the tool list may have changed. **The client connection never drops.**
 | ⚙️ **Config + env** | Optional JSON `--config` file (command, env, every flag) and repeatable `--env KEY=VALUE` upstream overrides. CLI always wins. |
 | 🪵 **Structured logs** | `--log-format json` for log pipelines; text by default. |
 | 🎬 **Record & replay** | `--record session.jsonl` captures every message + crash/restart event; `--replay` re-runs it against a fresh server with no AI client and diffs the responses. [Format](docs/RECORDING.md) |
+| 🖥️ **Session TUI** | `mcp-keepalive tui --replay session.jsonl` opens a 2-pane terminal viewer: session timeline (crash/restart/rehydration) on the left, event JSON + stats on the right. Human-only subcommand — proxy stdout stays 100% raw JSON-RPC. |
 | 🦀 **Single Rust binary** | No runtime dependencies. Clean shutdown on client disconnect, SIGINT, and SIGTERM; no orphaned servers (`kill_on_drop`). |
 
 ## 📦 Install
