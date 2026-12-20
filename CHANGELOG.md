@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `--http <url> [--http-header "Name: Value"]...`: Streamable HTTP
+  transport mode. Client side stays stdio JSON-RPC; upstream POSTs
+  with `Mcp-Session-Id` preservation, JSON + SSE response parsing,
+  GET SSE stream forwarding for server-initiated messages (405 =
+  no stream, fine), heartbeat ping, and on connection loss/5xx/
+  session expiry (404): backoff, cached-handshake re-initialize,
+  then at-least-once replay of the failed request. `--record`,
+  `--stats-file`, `--max-retries`, `--buffer-timeout-ms` and
+  `--jitter-ms` apply in HTTP mode too; shutdown sends session
+  `DELETE`. Limits: Streamable HTTP only (no legacy two-endpoint
+  HTTP+SSE), no built-in OAuth.
+
 - `tui --replay <session.jsonl> [--stats-file <path>]`: Codex-style
   2-pane terminal viewer (ratatui) — session timeline with
   crash/restart events, selected-event JSON, stats table,
