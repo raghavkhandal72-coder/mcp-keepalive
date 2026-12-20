@@ -82,3 +82,5 @@ Initial release.
 
 [Unreleased]: https://github.com/raghavkhandal72-coder/mcp-keepalive/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/raghavkhandal72-coder/mcp-keepalive/releases/tag/v0.1.0
+
+- cargo-binstall/Docker/Nix/demo/troubleshooting/NO_COLOR.

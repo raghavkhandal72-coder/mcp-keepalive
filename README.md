@@ -506,3 +506,4 @@ If this saved you a session restart, a ⭐ helps other MCP users find it.
 
 </div>
 
+`mcp-keepalive demo` shows crash/restart/replay against a bundled mock server (needs python3). Install also via `cargo binstall mcp-keepalive`, Docker, or Nix — definitions in-repo, verify locally. See docs/TROUBLESHOOTING.md.
