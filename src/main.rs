@@ -17,7 +17,9 @@ mod check;
 mod config;
 mod jsonrpc;
 mod proxy;
+mod record;
 mod rehydrator;
+mod replay;
 mod stats;
 mod supervisor;
 
@@ -59,6 +61,9 @@ it, replays the initialize handshake, and re-delivers buffered and in-flight req
 client session never notices.\n\n\
 Example:\n  mcp-keepalive -- npx -y @modelcontextprotocol/server-filesystem /path/to/dir\n\n\
 Validate a server before wiring it up:\n  mcp-keepalive --check -- python my_server.py\n\n\
+Record a session and replay it later without an AI client:\n  \
+mcp-keepalive --record session.jsonl -- python my_server.py\n  \
+mcp-keepalive --replay session.jsonl -- python my_server.py\n\n\
 All logs go to stderr (or --log-file); stdout is reserved for MCP protocol traffic. \
 Set RUST_LOG to control verbosity (e.g. RUST_LOG=debug)."
 )]
@@ -124,6 +129,32 @@ struct Args {
     /// [default: 10000]
     #[arg(long)]
     check_timeout_ms: Option<u64>,
+
+    /// Record the session to this JSONL file (append mode): every
+    /// JSON-RPC message in both directions plus spawn/crash/restart/
+    /// replay lifecycle events, with monotonic timestamps.
+    /// WARNING: recordings contain raw tool arguments and results —
+    /// treat them as potentially secret. See docs/RECORDING.md.
+    #[arg(long, conflicts_with_all = ["check", "replay"])]
+    record: Option<PathBuf>,
+
+    /// Replay a recorded session against a fresh server command:
+    /// re-sends the recorded client traffic, compares responses,
+    /// prints a report, exits 0 (matched) or 1 (diverged).
+    /// WARNING: replay re-executes real tool calls.
+    #[arg(long, conflicts_with = "check")]
+    replay: Option<PathBuf>,
+
+    /// Replay timing factor: recorded gaps are divided by this
+    /// (1 = realtime, 0 = no delays). Each gap is capped at 1 s.
+    /// [default: 10]
+    #[arg(long)]
+    replay_speed: Option<f64>,
+
+    /// Per-response timeout during --replay, in milliseconds.
+    /// [default: 10000]
+    #[arg(long)]
+    replay_timeout_ms: Option<u64>,
 
     /// The upstream MCP server command, after `--`. May be omitted
     /// when the config file provides "command".
@@ -217,6 +248,10 @@ async fn main() -> Result<()> {
         .stats_file
         .clone()
         .or_else(|| file.stats_file.as_ref().map(PathBuf::from));
+    let record_file = args
+        .record
+        .clone()
+        .or_else(|| file.record.as_ref().map(PathBuf::from));
     let log_format = match args.log_format {
         Some(format) => format,
         None => match &file.log_format {
@@ -245,6 +280,26 @@ async fn main() -> Result<()> {
 
     init_logging(log_file.as_ref(), log_format)?;
 
+    if let Some(recording) = &args.replay {
+        let speed = args.replay_speed.unwrap_or(10.0);
+        anyhow::ensure!(speed >= 0.0, "--replay-speed must be >= 0");
+        let report = replay::run_replay(
+            recording,
+            &command,
+            &env,
+            replay::ReplayOptions {
+                speed,
+                timeout: std::time::Duration::from_millis(args.replay_timeout_ms.unwrap_or(10_000)),
+            },
+        )
+        .await?;
+        println!("{}", report.render(recording, &command));
+        if !report.passed() {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
     if args.check {
         let timeout = std::time::Duration::from_millis(args.check_timeout_ms.unwrap_or(10_000));
         let report = check::run_check(&command, &env, timeout).await?;
@@ -271,6 +326,7 @@ async fn main() -> Result<()> {
         stats_file,
         max_restarts_per_minute,
         jitter_ms,
+        record_file,
     })
     .await;
     if let Err(err) = result {

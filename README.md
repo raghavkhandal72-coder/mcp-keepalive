@@ -59,6 +59,7 @@ the tool list may have changed. **The client connection never drops.**
 | 🛑 **Crash-loop budget** | `--max-restarts-per-minute` caps restarts in a rolling window; `--jitter-ms` spreads restart timing. |
 | ⚙️ **Config + env** | Optional JSON `--config` file (command, env, every flag) and repeatable `--env KEY=VALUE` upstream overrides. CLI always wins. |
 | 🪵 **Structured logs** | `--log-format json` for log pipelines; text by default. |
+| 🎬 **Record & replay** | `--record session.jsonl` captures every message + crash/restart event; `--replay` re-runs it against a fresh server with no AI client and diffs the responses. [Format](docs/RECORDING.md) |
 | 🦀 **Single Rust binary** | No runtime dependencies. Clean shutdown on client disconnect, SIGINT, and SIGTERM; no orphaned servers (`kill_on_drop`). |
 
 ## 📦 Install
@@ -234,6 +235,14 @@ Options:
       --check                       Health-check: initialize + tools/list,
                                     print report, exit 0/1.
       --check-timeout-ms <MS>       --check step timeout. [default: 10000]
+      --record <PATH>               Record session to JSONL (append):
+                                    all messages + lifecycle events.
+      --replay <PATH>               Replay a recording against the
+                                    server command; exit 0/1.
+      --replay-speed <FACTOR>       Recorded-gap divisor (1=realtime,
+                                    0=no delays). [default: 10]
+      --replay-timeout-ms <MS>      Per-response replay timeout.
+                                    [default: 10000]
   -h, --help                        Print help.
   -V, --version                     Print version.
 ```
@@ -291,6 +300,69 @@ mcp-keepalive --config keepalive.json            # command from file
 mcp-keepalive --config keepalive.json --env DEBUG=1 -- other-server
 ```
 
+**Record a session, replay the bug.** Agents are non-deterministic;
+when a tool call crashes two hours in, `--record` gives you the exact
+traffic to reproduce it — no AI client, no LLM tokens:
+
+```sh
+mcp-keepalive --record session.jsonl -- python my_server.py
+# ...session runs, server crashes, proxy recovers...
+mcp-keepalive --replay session.jsonl -- python my_server.py
+```
+
+Real output replaying a recorded crash session (bundled mock server,
+crash on 2nd tool call) against the fixed server:
+
+```console
+$ mcp-keepalive --replay session.jsonl -- python3 examples/mock_mcp_server.py
+replay session.jsonl -> python3 examples/mock_mcp_server.py
+  sent 5 client message(s) in 51 ms
+  matched: 4  mismatched: 0  missing: 0
+  recorded session had 1 upstream crash(es)
+✓ replay matched the recorded session
+```
+
+Exit 0 = matched, 1 = diverged, so a recorded failure becomes a CI
+regression test. Comparison is structural (result/error, error code,
+`isError`, tool names, server name), not byte-equal.
+Format and semantics: [docs/RECORDING.md](docs/RECORDING.md).
+
+> ⚠️ **Privacy:** recordings contain raw tool arguments and results —
+> treat them as potentially secret; review/redact before sharing.
+> Replay re-executes real tool calls; use a scratch environment for
+> tools with side effects.
+
+## 🛡️ Threat model & non-goals
+
+**What this protects against**
+
+- **Availability loss from a crashing/hanging MCP server** — the
+  client session, handshake, and in-flight requests survive restarts
+  and sleep/wake instead of dying with the process.
+- **Crash loops burning CPU** — exponential backoff, optional
+  `--max-restarts-per-minute` budget, and jitter.
+- **Unreproducible agent failures** — `--record`/`--replay` turn a
+  one-off crash into a deterministic, token-free reproduction.
+- **Protocol corruption by diagnostics** — stdout is protocol-only;
+  logs, upstream stderr, stats, and recordings go to files/stderr.
+
+**What this does NOT protect against (non-goals)**
+
+- **A malicious or compromised MCP server.** mcp-keepalive forwards
+  traffic transparently; it does not inspect tool descriptions,
+  validate arguments, or sandbox the server. (That's
+  [mcp-lock](https://github.com/raghavkhandal72-coder/agent-security-suite)'s
+  job in the ecosystem.)
+- **Prompt injection** via tool results — content passes through
+  untouched, by design.
+- **Exactly-once execution.** Delivery is at-least-once (see below);
+  non-idempotent tools can run twice across a crash.
+- **Secret leakage through recordings/logs.** `--record` captures raw
+  arguments/results; `--log-file` and `--stats-file` are operator
+  files. Protect them like any sensitive log.
+- **HTTP/SSE transports and multi-server routing** — stdio, one
+  upstream, by design.
+
 ## ⚠️ Honest limitations
 
 - **At-least-once delivery.** If a server processed a request and crashed
@@ -336,6 +408,7 @@ protocol stream.
 - [ ] Optional replay policy per tool (e.g. never replay non-idempotent
       tools, fail fast instead)
 - [x] Structured restart events (`--stats-file` JSON + `--log-format json`)
+- [x] Deterministic session record/replay (`--record` / `--replay`)
 - [ ] HTTP transport support
 
 Ideas and votes welcome in [issues](https://github.com/raghavkhandal72-coder/mcp-keepalive/issues).

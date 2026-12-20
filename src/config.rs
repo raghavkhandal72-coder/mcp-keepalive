@@ -19,6 +19,8 @@ pub struct FileConfig {
     pub log_file: Option<String>,
     pub log_format: Option<String>,
     pub stats_file: Option<String>,
+    /// Session recording file (JSONL), as with `--record`.
+    pub record: Option<String>,
     /// Environment variables set (or overridden) for the upstream.
     #[serde(default)]
     pub env: BTreeMap<String, String>,

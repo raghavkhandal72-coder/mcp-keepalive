@@ -28,6 +28,7 @@ use tracing::{debug, info, warn};
 
 use crate::buffer::RequestBuffer;
 use crate::jsonrpc;
+use crate::record::{Direction, Recorder};
 use crate::rehydrator::Rehydrator;
 use crate::stats::Stats;
 use crate::supervisor::{self, Backoff, RestartBudget, WakeDetector};
@@ -46,6 +47,8 @@ pub struct ProxyConfig {
     pub max_restarts_per_minute: u32,
     /// Random extra restart delay, 0..=jitter_ms.
     pub jitter_ms: u64,
+    /// Optional session recording file (JSONL, append mode).
+    pub record_file: Option<PathBuf>,
 }
 
 enum ClientEvent {
@@ -114,7 +117,15 @@ pub async fn run(config: ProxyConfig) -> Result<()> {
         let _ = signal_tx.send(()).await;
     });
 
-    let mut proxy = Proxy::new(config, upstream_tx);
+    let recorder = match &config.record_file {
+        Some(path) => Some(Recorder::open(path)?),
+        None => None,
+    };
+    let mut proxy = Proxy::new(config, upstream_tx, recorder);
+    proxy.record_event(
+        "session_start",
+        serde_json::json!({"command": proxy.config.command}),
+    );
     proxy.start_upstream().await?;
 
     let mut tick = interval(Duration::from_millis(100));
@@ -183,6 +194,7 @@ struct Proxy {
     backoff: Backoff,
     restart_budget: RestartBudget,
     stats: Stats,
+    recorder: Option<Recorder>,
     wake_detector: WakeDetector,
 
     rehydrator: Rehydrator,
@@ -203,7 +215,11 @@ struct Proxy {
 }
 
 impl Proxy {
-    fn new(config: ProxyConfig, upstream_events: mpsc::Sender<UpstreamEvent>) -> Self {
+    fn new(
+        config: ProxyConfig,
+        upstream_events: mpsc::Sender<UpstreamEvent>,
+        recorder: Option<Recorder>,
+    ) -> Self {
         let buffer = RequestBuffer::new(Duration::from_millis(config.buffer_timeout_ms));
         let backoff = Backoff::new(config.max_retries).with_jitter(config.jitter_ms);
         let restart_budget = RestartBudget::new(config.max_restarts_per_minute);
@@ -219,6 +235,7 @@ impl Proxy {
             backoff,
             restart_budget,
             stats: Stats::new(),
+            recorder,
             wake_detector: WakeDetector::new(Duration::from_secs(15)),
             rehydrator: Rehydrator::new(),
             buffer,
@@ -233,6 +250,7 @@ impl Proxy {
     }
 
     async fn shutdown(&mut self) {
+        self.record_event("shutdown", serde_json::json!({}));
         if let Some(mut handle) = self.upstream.take() {
             supervisor::shutdown_child(&mut handle.child).await;
         }
@@ -251,6 +269,18 @@ impl Proxy {
         }
     }
 
+    fn record_message(&mut self, dir: Direction, message: &Value) {
+        if let Some(recorder) = &mut self.recorder {
+            recorder.message(dir, self.generation, message);
+        }
+    }
+
+    fn record_event(&mut self, event: &str, details: Value) {
+        if let Some(recorder) = &mut self.recorder {
+            recorder.event(event, self.generation, details);
+        }
+    }
+
     // -- upstream lifecycle ------------------------------------------------
 
     async fn start_upstream(&mut self) -> Result<()> {
@@ -261,6 +291,10 @@ impl Proxy {
             Ok(process) => process,
             Err(err) => {
                 warn!(error = %err, "failed to spawn upstream");
+                self.record_event(
+                    "spawn_failed",
+                    serde_json::json!({"error": err.to_string()}),
+                );
                 self.state = State::Down;
                 return self.schedule_restart_or_give_up().await;
             }
@@ -270,6 +304,10 @@ impl Proxy {
             generation,
             command = %self.config.command.join(" "),
             "upstream MCP server started"
+        );
+        self.record_event(
+            if generation > 1 { "restart" } else { "spawn" },
+            serde_json::json!({"command": self.config.command}),
         );
 
         // Reader tasks tag every event with the generation so output
@@ -329,6 +367,7 @@ impl Proxy {
             if let Some((replay, key)) = self.rehydrator.replay_initialize(generation) {
                 self.state = State::AwaitingRehydrate(key);
                 info!(generation, "replaying initialize handshake");
+                self.record_message(Direction::ProxyToServer, &replay);
                 if self.write_upstream(&replay).await.is_err() {
                     return self
                         .handle_upstream_death("write to restarted upstream failed")
@@ -356,6 +395,7 @@ impl Proxy {
             "upstream lost; will restart"
         );
         self.stats.last_death_reason = Some(reason.to_string());
+        self.record_event("crash", serde_json::json!({"reason": reason}));
 
         if let Some(mut handle) = self.upstream.take() {
             supervisor::shutdown_child(&mut handle.child).await;
@@ -379,6 +419,13 @@ impl Proxy {
                 "re-queueing in-flight requests for replay after restart"
             );
             self.stats.requests_replayed += orphaned.len() as u64;
+            self.record_event(
+                "request_replay",
+                serde_json::json!({
+                    "count": orphaned.len(),
+                    "ids": orphaned.iter().filter_map(|m| jsonrpc::id(m).cloned()).collect::<Vec<_>>(),
+                }),
+            );
             self.buffer.push_front_many(orphaned);
         }
         self.write_stats();
@@ -402,6 +449,13 @@ impl Proxy {
                     delay_ms = delay.as_millis() as u64,
                     "scheduling upstream restart"
                 );
+                self.record_event(
+                    "restart_scheduled",
+                    serde_json::json!({
+                        "attempt": self.backoff.attempt(),
+                        "delay_ms": delay.as_millis() as u64,
+                    }),
+                );
                 self.restart_at = Some(Instant::now() + delay);
                 Ok(())
             }
@@ -412,6 +466,7 @@ impl Proxy {
     /// Answer everything buffered so the client is not left hanging,
     /// write final stats, then exit with an error.
     async fn give_up(&mut self, why: &str) -> Result<()> {
+        self.record_event("give_up", serde_json::json!({"reason": why}));
         for message in self.buffer.drain() {
             if jsonrpc::is_request(&message) {
                 if let Some(id) = jsonrpc::id(&message).cloned() {
@@ -482,6 +537,7 @@ impl Proxy {
             }
         };
 
+        self.record_message(Direction::ClientToServer, &message);
         if jsonrpc::is_request(&message) {
             self.stats.requests_forwarded += 1;
         }
@@ -546,6 +602,7 @@ impl Proxy {
     }
 
     async fn on_upstream_message(&mut self, message: Value) -> Result<()> {
+        self.record_message(Direction::ServerToProxy, &message);
         if jsonrpc::is_response(&message) {
             let key = jsonrpc::id_key(&message);
 
@@ -560,8 +617,10 @@ impl Proxy {
                             .await;
                     }
                     info!("session rehydrated");
+                    self.record_event("session_rehydrated", serde_json::json!({}));
                     self.session_established = true;
                     let initialized = self.rehydrator.initialized_notification();
+                    self.record_message(Direction::ProxyToServer, &initialized);
                     if self.write_upstream(&initialized).await.is_err() {
                         return self
                             .handle_upstream_death("write of notifications/initialized failed")
@@ -687,6 +746,7 @@ impl Proxy {
                 json!(format!("__mcp_keepalive_ping_{}", self.ping_seq)),
                 "ping",
             );
+            self.record_message(Direction::ProxyToServer, &ping);
             match self.write_upstream(&ping).await {
                 Ok(()) => {
                     self.stats.heartbeat_pings += 1;
@@ -705,6 +765,7 @@ impl Proxy {
     // -- io helpers --------------------------------------------------------
 
     async fn write_client(&mut self, message: &Value) {
+        self.record_message(Direction::ProxyToClient, message);
         let line = jsonrpc::to_line(message);
         if let Err(err) = self.client_stdout.write_all(line.as_bytes()).await {
             warn!(error = %err, "failed to write to client stdout");

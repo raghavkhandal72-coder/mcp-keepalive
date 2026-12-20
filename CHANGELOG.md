@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `--record session.jsonl`: deterministic session recording — every
+  JSON-RPC message in both directions plus spawn/crash/restart/
+  request-replay lifecycle events, monotonic ms timestamps,
+  append-safe and flushed per record. Format: `docs/RECORDING.md`.
+  Recordings contain raw tool arguments/results (privacy warning in
+  README/docs).
+- `--replay session.jsonl -- <command>`: re-sends recorded client
+  traffic to a fresh server (no AI client), waits per request id,
+  structurally compares responses (result/error, error code,
+  `isError`, tool names, server name), prints matched/mismatched/
+  missing, exits 0/1. `--replay-speed` (default 10×, gaps capped at
+  1 s) and `--replay-timeout-ms` control timing.
+- Threat Model & Non-Goals section in the README.
 - `--check` health-check mode: spawns the upstream once, runs a real
   `initialize` + `tools/list`, prints server name/version/protocol/tool
   count, exits 0/1 for CI use (`--check-timeout-ms`).

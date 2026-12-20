@@ -26,6 +26,8 @@ client ──stdin/stdout──▶ mcp-keepalive ──stdin/stdout──▶ ups
 | `src/check.rs` | `--check` health-check: one-shot spawn, real `initialize` + `tools/list`, report + exit code. |
 | `src/config.rs` | Optional JSON config file parsing (unknown keys rejected) and `--env KEY=VALUE` validation. |
 | `src/stats.rs` | Runtime counters + atomic JSON stats snapshot (`--stats-file`). |
+| `src/record.rs` | `--record` JSONL session recorder (messages + lifecycle events, append/flush per record) and recording parser. Format: [RECORDING.md](RECORDING.md). |
+| `src/replay.rs` | `--replay` deterministic replay: re-send recorded client traffic, compare responses structurally, exit 0/1. |
 | `src/jsonrpc.rs` | Minimal JSON-RPC 2.0 helpers for newline-delimited MCP stdio framing. Never rewrites payloads it does not need to touch. |
 
 ## Data flow (happy path)
@@ -94,6 +96,9 @@ that crashes without responding on its 2nd tool call and asserts the
 client receives exactly one response per request across the restart.
 `tests/features.rs` covers `--check` (healthy + non-MCP), `--config` +
 `--env` precedence + `--stats-file` contents + JSON log validity, and
-the restart budget stopping a crash loop. Unit tests cover framing,
+the restart budget stopping a crash loop. `tests/record_replay.rs`
+records a real session against the mock server, replays it against
+the same mock (matched, exit 0), a broken server (missing, exit 1),
+and a drifted server (tool/server-name mismatch, exit 1). Unit tests cover framing,
 buffering, backoff/jitter, restart budget, config parsing, stats
 snapshots, and handshake replay.
