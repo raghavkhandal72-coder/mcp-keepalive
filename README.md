@@ -271,6 +271,10 @@ Options:
                                     0=no delays). [default: 10]
       --replay-timeout-ms <MS>      Per-response replay timeout.
                                     [default: 10000]
+      --http <URL>                  Streamable HTTP transport: proxy to
+                                    a remote MCP server (no command).
+      --http-header <NAME: VALUE>   Extra header for --http (auth).
+                                    Repeatable.
   -h, --help                        Print help.
   -V, --version                     Print version.
 ```
@@ -281,6 +285,33 @@ Heartbeat details: pings fire only when the upstream is idle and quiet, and
 only idle time counts against the deadline — a long tool call on a
 single-threaded server won't get it killed. If a server errors on `ping`,
 heartbeat pings disable themselves for the session.
+
+## 🌐 Streamable HTTP transport
+
+Remote MCP server hai? Command ki jagah URL do — client side wahi
+stdio JSON-RPC rehta hai, upstream side Streamable HTTP:
+
+```console
+$ mcp-keepalive --http https://example.com/mcp \
+    --http-header "Authorization: Bearer $TOKEN"
+```
+
+- `Mcp-Session-Id` preserve hota hai; responses JSON ya SSE dono
+  parse hote hain, server-initiated messages GET SSE stream se
+  forward hote hain (server 405 de toh bina stream ke chalta hai).
+- Connection loss, 5xx, ya session expiry (404) par exponential
+  backoff ke baad cached `initialize` handshake replay karke fresh
+  session banta hai, phir failed request replay hoti hai
+  (at-least-once, stdio mode jaisa hi). Client ko
+  `notifications/tools/list_changed` milta hai.
+- Heartbeat `ping` failed ho toh session proactively re-initialize
+  hota hai. `--record`, `--stats-file`, `--max-retries`,
+  `--buffer-timeout-ms`, `--jitter-ms` sab HTTP mode mein bhi kaam
+  karte hain. Shutdown par session `DELETE` bheja jata hai.
+- Honest limits: remote server ko restart nahi kar sakte — sirf
+  reconnect + re-init. OAuth flow built-in nahi hai; token
+  `--http-header` se do. Legacy HTTP+SSE (2024-11-05 two-endpoint)
+  transport supported nahi hai, sirf Streamable HTTP.
 
 ## 🧰 Operator features
 
@@ -388,8 +419,8 @@ Format and semantics: [docs/RECORDING.md](docs/RECORDING.md).
 - **Secret leakage through recordings/logs.** `--record` captures raw
   arguments/results; `--log-file` and `--stats-file` are operator
   files. Protect them like any sensitive log.
-- **HTTP/SSE transports and multi-server routing** — stdio, one
-  upstream, by design.
+- **Multi-server routing** — one upstream (stdio command or
+  `--http` URL), by design.
 
 ## ⚠️ Honest limitations
 
@@ -398,7 +429,9 @@ Format and semantics: [docs/RECORDING.md](docs/RECORDING.md).
   after restart. Invisible for read-only tools; keep it in mind for
   non-idempotent ones (writes, sends, payments). This is the standard
   trade-off of every retry layer.
-- **Stdio transport only.** HTTP/SSE MCP servers are out of scope for now.
+- **HTTP mode limits.** Streamable HTTP only (no legacy two-endpoint
+  HTTP+SSE), no built-in OAuth (use `--http-header`), and a remote
+  server cannot be restarted — only reconnected and re-initialized.
 - **Stateful servers** lose their in-memory state on restart — the session
   is rehydrated, the server's memory is not. Tools that keep state should
   persist it or rebuild it on `initialize`.
@@ -436,7 +469,7 @@ protocol stream.
       tools, fail fast instead)
 - [x] Structured restart events (`--stats-file` JSON + `--log-format json`)
 - [x] Deterministic session record/replay (`--record` / `--replay`)
-- [ ] HTTP transport support
+- [x] HTTP transport support (`--http <url>`, Streamable HTTP)
 
 Ideas and votes welcome in [issues](https://github.com/raghavkhandal72-coder/mcp-keepalive/issues).
 
