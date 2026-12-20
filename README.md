@@ -23,6 +23,13 @@ and your in-flight requests so the session never notices.
 
 ---
 
+
+<div align="center">
+
+<img src="assets/demo.gif" alt="mcp-keepalive demo — real output" width="860">
+
+</div>
+
 ## 😖 The problem
 
 You're three hours into a Claude Desktop / Cursor / Codex session. The MCP
