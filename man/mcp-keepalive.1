@@ -1,0 +1,180 @@
+.TH MCP-KEEPALIVE 1
+.SH NAME
+mcp-keepalive
+.SH SYNOPSIS
+.br
+A transparent stdio proxy between an MCP client (Claude Desktop, Cursor, Codex, ...) and any MCP server. If the server crashes or disconnects, mcp-keepalive restarts it, replays the initialize handshake, and re-delivers buffered and in-flight requests — the client session never notices.
+.br
+
+.br
+Auto-setup (wrap every server in your client config):
+.br
+  mcp-keepalive init --client cursor
+.br
+
+.br
+View a recorded session in a 2-pane TUI:
+.br
+  mcp-keepalive tui --replay session.jsonl
+.br
+
+.br
+Example:
+.br
+  mcp-keepalive -- npx -y @modelcontextprotocol/server-filesystem /path/to/dir
+.br
+
+.br
+Validate a server before wiring it up:
+.br
+  mcp-keepalive --check -- python my_server.py
+.br
+
+.br
+Record a session and replay it later without an AI client:
+.br
+  mcp-keepalive --record session.jsonl -- python my_server.py
+.br
+  mcp-keepalive --replay session.jsonl -- python my_server.py
+.br
+
+.br
+All logs go to stderr (or --log-file); stdout is reserved for MCP protocol traffic. Set RUST_LOG to control verbosity (e.g. RUST_LOG=debug).
+.br
+
+.br
+Usage: mcp-keepalive [OPTIONS] [COMMAND]...
+.br
+
+.br
+Arguments:
+.br
+  [COMMAND]...
+.br
+          The upstream MCP server command, after `--`. May be omitted when the config file provides "command" or --http is used
+.br
+
+.br
+Options:
+.br
+      --max-retries <MAX_RETRIES>
+.br
+          Maximum consecutive upstream restart attempts before giving up. 0 retries forever with exponential backoff. [default: 0]
+.br
+
+.br
+      --heartbeat-ms <HEARTBEAT_MS>
+.br
+          Idle heartbeat ping interval in milliseconds. The upstream is restarted if a ping goes unanswered. 0 disables heartbeat pings (sleep/wake detection stays on). [default: 30000]
+.br
+
+.br
+      --buffer-timeout-ms <BUFFER_TIMEOUT_MS>
+.br
+          How long client requests may wait in the buffer while the upstream restarts before they are answered with a JSON-RPC error. [default: 30000]
+.br
+
+.br
+      --max-restarts-per-minute <MAX_RESTARTS_PER_MINUTE>
+.br
+          Crash-loop protection: maximum restarts in any rolling 60-second window before giving up. 0 = unlimited. [default: 0]
+.br
+
+.br
+      --jitter-ms <JITTER_MS>
+.br
+          Random extra restart delay (0..=N ms) added to backoff, so many proxies do not restart a shared server in sync. [default: 0]
+.br
+
+.br
+      --env <KEY=VALUE>
+.br
+          Set an environment variable for the upstream server (KEY=VALUE). Repeatable; overrides the inherited environment and config-file values
+.br
+
+.br
+      --stats-file <STATS_FILE>
+.br
+          Write a JSON stats snapshot (restarts, requests, uptime, state) to this file, updated on lifecycle events and shutdown
+.br
+
+.br
+      --log-file <LOG_FILE>
+.br
+          Write logs to this file instead of stderr
+.br
+
+.br
+      --log-format <LOG_FORMAT>
+.br
+          Log format: human-readable text or structured JSON lines
+.br
+          
+.br
+          [possible values: text, json]
+.br
+
+.br
+      --config <CONFIG>
+.br
+          JSON config file with any of the options above (kebab-case keys) plus "env" and "command". CLI flags override the file
+.br
+
+.br
+      --check
+.br
+          Health-check mode: spawn the server once, run initialize + tools/list, print a report, and exit 0 (healthy) or 1
+.br
+
+.br
+      --check-timeout-ms <CHECK_TIMEOUT_MS>
+.br
+          Timeout for --check handshake steps, in milliseconds. [default: 10000]
+.br
+
+.br
+      --record <RECORD>
+.br
+          Record the session to this JSONL file (append mode): every JSON-RPC message in both directions plus spawn/crash/restart/ replay lifecycle events, with monotonic timestamps. WARNING: recordings contain raw tool arguments and results — treat them as potentially secret. See docs/RECORDING.md
+.br
+
+.br
+      --replay <REPLAY>
+.br
+          Replay a recorded session against a fresh server command: re-sends the recorded client traffic, compares responses, prints a report, exits 0 (matched) or 1 (diverged). WARNING: replay re-executes real tool calls
+.br
+
+.br
+      --replay-speed <REPLAY_SPEED>
+.br
+          Replay timing factor: recorded gaps are divided by this (1 = realtime, 0 = no delays). Each gap is capped at 1 s. [default: 10]
+.br
+
+.br
+      --replay-timeout-ms <REPLAY_TIMEOUT_MS>
+.br
+          Per-response timeout during --replay, in milliseconds. [default: 10000]
+.br
+
+.br
+      --http <URL>
+.br
+          Streamable HTTP transport: proxy to a remote MCP server at this URL instead of spawning a stdio command. Session id is preserved; on connection loss or session expiry the proxy re-initializes and replays the failed request. Example: mcp-keepalive --http https://example.com/mcp
+.br
+
+.br
+      --http-header <NAME: VALUE>
+.br
+          Extra HTTP header for --http mode ("Name: Value"), e.g. --http-header "Authorization: Bearer …". Repeatable
+.br
+
+.br
+  -h, --help
+.br
+          Print help (see a summary with '-h')
+.br
+
+.br
+  -V, --version
+.br
+          Print version

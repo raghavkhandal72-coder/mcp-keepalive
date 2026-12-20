@@ -1,0 +1,11 @@
+site_name: mcp-keepalive
+site_url: https://raghavkhandal72-coder.github.io/mcp-keepalive/
+repo_url: https://github.com/raghavkhandal72-coder/mcp-keepalive
+theme:
+  name: material
+  palette:
+    scheme: slate
+nav:
+  - Home: index.md
+# Skeleton: `pip install mkdocs-material && mkdocs serve` in docs-site/.
+# Not yet deployed to GitHub Pages.
