@@ -15,6 +15,7 @@
 mod buffer;
 mod check;
 mod config;
+mod init;
 mod jsonrpc;
 mod proxy;
 mod record;
@@ -59,7 +60,7 @@ impl LogFormat {
 Codex, ...) and any MCP server. If the server crashes or disconnects, mcp-keepalive restarts \
 it, replays the initialize handshake, and re-delivers buffered and in-flight requests — the \
 client session never notices.\n\n\
-Example:\n  mcp-keepalive -- npx -y @modelcontextprotocol/server-filesystem /path/to/dir\n\n\
+Auto-setup (wrap every server in your client config):\n  mcp-keepalive init --client cursor\n\nExample:\n  mcp-keepalive -- npx -y @modelcontextprotocol/server-filesystem /path/to/dir\n\n\
 Validate a server before wiring it up:\n  mcp-keepalive --check -- python my_server.py\n\n\
 Record a session and replay it later without an AI client:\n  \
 mcp-keepalive --record session.jsonl -- python my_server.py\n  \
@@ -220,8 +221,43 @@ fn init_logging(log_file: Option<&PathBuf>, format: LogFormat) -> Result<()> {
     Ok(())
 }
 
+/// `mcp-keepalive init --client <claude|cursor|codex|vscode>` —
+/// wrap every MCP server in the client's config with mcp-keepalive.
+#[derive(Debug, Parser)]
+#[command(
+    name = "mcp-keepalive init",
+    about = "Wrap all MCP servers in a client config with mcp-keepalive (backs up the config first)"
+)]
+struct InitArgs {
+    /// MCP client whose config to update.
+    #[arg(long, value_enum)]
+    client: init::Client,
+    /// Config file path (default: the client's standard location).
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// Show what would change without writing anything.
+    #[arg(long)]
+    dry_run: bool,
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
+    // `init` is a subcommand; everything else is the proxy CLI above
+    // (whose trailing server command would swallow a clap subcommand).
+    if std::env::args().nth(1).as_deref() == Some("init") {
+        let init_args = InitArgs::parse_from(
+            std::iter::once("mcp-keepalive init".to_string()).chain(std::env::args().skip(2)),
+        );
+        let opts = init::InitOptions {
+            client: init_args.client,
+            config: init_args.config,
+            dry_run: init_args.dry_run,
+            wrap_prefix: Vec::new(),
+        };
+        let report = init::run_init("mcp-keepalive", &opts)?;
+        print!("{}", init::render_report("mcp-keepalive", &opts, &report));
+        return Ok(());
+    }
     let args = Args::parse();
     let file = match &args.config {
         Some(path) => config::FileConfig::load(path)?,
