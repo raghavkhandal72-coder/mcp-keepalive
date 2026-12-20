@@ -15,6 +15,7 @@
 //! `tracing` to stderr (or `--log-file`).
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Result};
@@ -28,7 +29,8 @@ use tracing::{debug, info, warn};
 use crate::buffer::RequestBuffer;
 use crate::jsonrpc;
 use crate::rehydrator::Rehydrator;
-use crate::supervisor::{self, Backoff, WakeDetector};
+use crate::stats::Stats;
+use crate::supervisor::{self, Backoff, RestartBudget, WakeDetector};
 
 #[derive(Debug, Clone)]
 pub struct ProxyConfig {
@@ -36,6 +38,14 @@ pub struct ProxyConfig {
     pub max_retries: u32,
     pub heartbeat_ms: u64,
     pub buffer_timeout_ms: u64,
+    /// Extra environment variables for the upstream process.
+    pub env: Vec<(String, String)>,
+    /// Optional JSON stats file, rewritten on lifecycle events.
+    pub stats_file: Option<PathBuf>,
+    /// Max restarts per rolling minute (0 = unlimited).
+    pub max_restarts_per_minute: u32,
+    /// Random extra restart delay, 0..=jitter_ms.
+    pub jitter_ms: u64,
 }
 
 enum ClientEvent {
@@ -58,6 +68,16 @@ enum State {
     AwaitingRehydrate(String),
     /// Upstream is up and the session is established (or not yet begun).
     Ready,
+}
+
+impl State {
+    fn as_str(&self) -> &'static str {
+        match self {
+            State::Down => "down",
+            State::AwaitingRehydrate(_) => "rehydrating",
+            State::Ready => "ready",
+        }
+    }
 }
 
 struct UpstreamHandle {
@@ -161,6 +181,8 @@ struct Proxy {
     upstream_started_at: Option<Instant>,
     restart_at: Option<Instant>,
     backoff: Backoff,
+    restart_budget: RestartBudget,
+    stats: Stats,
     wake_detector: WakeDetector,
 
     rehydrator: Rehydrator,
@@ -183,7 +205,8 @@ struct Proxy {
 impl Proxy {
     fn new(config: ProxyConfig, upstream_events: mpsc::Sender<UpstreamEvent>) -> Self {
         let buffer = RequestBuffer::new(Duration::from_millis(config.buffer_timeout_ms));
-        let backoff = Backoff::new(config.max_retries);
+        let backoff = Backoff::new(config.max_retries).with_jitter(config.jitter_ms);
+        let restart_budget = RestartBudget::new(config.max_restarts_per_minute);
         Self {
             config,
             upstream_events,
@@ -194,6 +217,8 @@ impl Proxy {
             upstream_started_at: None,
             restart_at: None,
             backoff,
+            restart_budget,
+            stats: Stats::new(),
             wake_detector: WakeDetector::new(Duration::from_secs(15)),
             rehydrator: Rehydrator::new(),
             buffer,
@@ -212,6 +237,18 @@ impl Proxy {
             supervisor::shutdown_child(&mut handle.child).await;
         }
         self.state = State::Down;
+        self.write_stats();
+    }
+
+    fn write_stats(&mut self) {
+        if let Some(path) = &self.config.stats_file {
+            if let Err(err) = self
+                .stats
+                .write_to(path, self.state.as_str(), self.generation)
+            {
+                warn!(error = %err, path = %path.display(), "failed to write stats file");
+            }
+        }
     }
 
     // -- upstream lifecycle ------------------------------------------------
@@ -220,7 +257,7 @@ impl Proxy {
         self.generation += 1;
         let generation = self.generation;
 
-        let process = match supervisor::spawn_upstream(&self.config.command) {
+        let process = match supervisor::spawn_upstream(&self.config.command, &self.config.env) {
             Ok(process) => process,
             Err(err) => {
                 warn!(error = %err, "failed to spawn upstream");
@@ -277,6 +314,9 @@ impl Proxy {
             child: process.child,
             stdin: process.stdin,
         });
+        if generation > 1 {
+            self.stats.restarts += 1;
+        }
         self.upstream_started_at = Some(Instant::now());
         self.last_upstream_activity = Instant::now();
         self.restart_at = None;
@@ -315,6 +355,7 @@ impl Proxy {
             generation = self.generation,
             "upstream lost; will restart"
         );
+        self.stats.last_death_reason = Some(reason.to_string());
 
         if let Some(mut handle) = self.upstream.take() {
             supervisor::shutdown_child(&mut handle.child).await;
@@ -337,13 +378,23 @@ impl Proxy {
                 count = orphaned.len(),
                 "re-queueing in-flight requests for replay after restart"
             );
+            self.stats.requests_replayed += orphaned.len() as u64;
             self.buffer.push_front_many(orphaned);
         }
-
+        self.write_stats();
         self.schedule_restart_or_give_up().await
     }
 
     async fn schedule_restart_or_give_up(&mut self) -> Result<()> {
+        if !self.restart_budget.try_acquire(Instant::now()) {
+            warn!(
+                max_restarts_per_minute = self.config.max_restarts_per_minute,
+                "restart budget exhausted (crash loop?); giving up"
+            );
+            return self
+                .give_up("restart budget exceeded (too many restarts per minute)")
+                .await;
+        }
         match self.backoff.next_delay() {
             Some(delay) => {
                 info!(
@@ -354,33 +405,35 @@ impl Proxy {
                 self.restart_at = Some(Instant::now() + delay);
                 Ok(())
             }
-            None => {
-                // Retry budget exhausted: answer everything buffered so
-                // the client is not left hanging, then exit.
-                for message in self.buffer.drain() {
-                    if jsonrpc::is_request(&message) {
-                        if let Some(id) = jsonrpc::id(&message).cloned() {
-                            self.write_client(&jsonrpc::error_response(
-                                id,
-                                -32000,
-                                "mcp-keepalive: upstream MCP server unavailable (max retries exceeded)",
-                            ))
-                            .await;
-                        }
-                    }
+            None => self.give_up("max retries exceeded").await,
+        }
+    }
+
+    /// Answer everything buffered so the client is not left hanging,
+    /// write final stats, then exit with an error.
+    async fn give_up(&mut self, why: &str) -> Result<()> {
+        for message in self.buffer.drain() {
+            if jsonrpc::is_request(&message) {
+                if let Some(id) = jsonrpc::id(&message).cloned() {
+                    self.write_client(&jsonrpc::error_response(
+                        id,
+                        -32000,
+                        &format!("mcp-keepalive: upstream MCP server unavailable ({why})"),
+                    ))
+                    .await;
                 }
-                bail!(
-                    "upstream MCP server failed after {} retries; giving up",
-                    self.config.max_retries
-                )
             }
         }
+        self.state = State::Down;
+        self.write_stats();
+        bail!("upstream MCP server unavailable ({why}); giving up")
     }
 
     /// Transition to Ready: flush buffered traffic in order, then (after
     /// a rehydration) tell the client the tool list may have changed.
     async fn become_ready(&mut self, notify_tools_changed: bool) -> Result<()> {
         self.state = State::Ready;
+        self.write_stats();
         self.backoff.reset();
         self.last_upstream_activity = Instant::now();
         self.flush_buffer().await?;
@@ -429,6 +482,9 @@ impl Proxy {
             }
         };
 
+        if jsonrpc::is_request(&message) {
+            self.stats.requests_forwarded += 1;
+        }
         self.rehydrator.observe_client_message(&message);
         if jsonrpc::method(&message) == Some("initialize") && jsonrpc::is_request(&message) {
             self.pending_initialize_key = jsonrpc::id_key(&message);
@@ -540,6 +596,9 @@ impl Proxy {
             }
         }
 
+        if jsonrpc::is_response(&message) {
+            self.stats.responses_forwarded += 1;
+        }
         // Everything else — responses, server-initiated requests, and
         // notifications — goes straight to the client.
         self.write_client(&message).await;
@@ -549,6 +608,9 @@ impl Proxy {
     // -- periodic work -----------------------------------------------------
 
     async fn on_tick(&mut self) -> Result<()> {
+        if self.config.stats_file.is_some() && self.stats.write_due() {
+            self.write_stats();
+        }
         // Sleep/wake: proactively restart a possibly-stale upstream.
         if let Some(gap) = self.wake_detector.check() {
             if self.upstream.is_some() {
@@ -568,6 +630,7 @@ impl Proxy {
 
         // Expire buffered messages that waited too long.
         for message in self.buffer.expire(Instant::now()) {
+            self.stats.buffered_expired += 1;
             if jsonrpc::is_request(&message) {
                 warn!(
                     method = jsonrpc::method(&message).unwrap_or("?"),
@@ -626,6 +689,7 @@ impl Proxy {
             );
             match self.write_upstream(&ping).await {
                 Ok(()) => {
+                    self.stats.heartbeat_pings += 1;
                     self.ping_outstanding = jsonrpc::id_key(&ping).map(|key| (key, Instant::now()));
                 }
                 Err(_) => {

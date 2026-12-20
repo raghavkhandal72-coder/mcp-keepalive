@@ -1,6 +1,7 @@
 //! Upstream process supervision: spawning, exponential-backoff restarts,
 //! and OS sleep/wake gap detection.
 
+use std::collections::VecDeque;
 use std::process::Stdio;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -18,13 +19,16 @@ pub struct UpstreamProcess {
 /// Spawn the upstream MCP server command. Stdout/stderr/stdin are all
 /// piped: stdout is the protocol stream, stderr is forwarded to our own
 /// stderr/log, and `kill_on_drop` guarantees no orphaned servers.
-pub fn spawn_upstream(command: &[String]) -> Result<UpstreamProcess> {
+/// Extra environment variables are set (or overridden) for the child;
+/// the parent's environment is inherited.
+pub fn spawn_upstream(command: &[String], env: &[(String, String)]) -> Result<UpstreamProcess> {
     let (program, args) = command
         .split_first()
         .context("no upstream command given (expected `mcp-keepalive -- <command>...`)")?;
 
     let mut child = Command::new(program)
         .args(args)
+        .envs(env.iter().cloned())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -60,6 +64,7 @@ pub async fn shutdown_child(child: &mut Child) {
 pub struct Backoff {
     attempt: u32,
     max_retries: u32,
+    jitter_ms: u64,
 }
 
 impl Backoff {
@@ -67,7 +72,15 @@ impl Backoff {
         Self {
             attempt: 0,
             max_retries,
+            jitter_ms: 0,
         }
+    }
+
+    /// Add up to `jitter_ms` of random delay to each restart, so many
+    /// proxies wrapping the same flaky server do not restart in sync.
+    pub fn with_jitter(mut self, jitter_ms: u64) -> Self {
+        self.jitter_ms = jitter_ms;
+        self
     }
 
     /// Record a restart attempt and return how long to wait before it,
@@ -79,7 +92,7 @@ impl Backoff {
         }
         let shift = (self.attempt - 1).min(6); // 100ms << 6 = 6.4s, capped below.
         let millis = (100u64 << shift).min(5_000);
-        Some(Duration::from_millis(millis))
+        Some(Duration::from_millis(millis + jitter(self.jitter_ms)))
     }
 
     /// A healthy session (successful rehydration, or a long uptime)
@@ -90,6 +103,57 @@ impl Backoff {
 
     pub fn attempt(&self) -> u32 {
         self.attempt
+    }
+}
+
+/// Uniform jitter in `[0, max_ms]` from the system clock's sub-second
+/// nanoseconds — no RNG dependency needed for restart spreading.
+fn jitter(max_ms: u64) -> u64 {
+    if max_ms == 0 {
+        return 0;
+    }
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| u64::from(d.subsec_nanos()))
+        .unwrap_or(0);
+    nanos % (max_ms + 1)
+}
+
+/// Sliding-window restart budget: at most `max_per_minute` restarts in
+/// any 60-second window (0 = unlimited). Protects against a server in
+/// a tight crash loop burning CPU forever, even when `--max-retries`
+/// is 0 (retry forever).
+#[derive(Debug)]
+pub struct RestartBudget {
+    max_per_minute: u32,
+    restarts: VecDeque<Instant>,
+}
+
+impl RestartBudget {
+    pub fn new(max_per_minute: u32) -> Self {
+        Self {
+            max_per_minute,
+            restarts: VecDeque::new(),
+        }
+    }
+
+    /// Record a restart at `now`; false when the budget is exhausted.
+    pub fn try_acquire(&mut self, now: Instant) -> bool {
+        if self.max_per_minute == 0 {
+            return true;
+        }
+        while self
+            .restarts
+            .front()
+            .is_some_and(|at| now.duration_since(*at) >= Duration::from_secs(60))
+        {
+            self.restarts.pop_front();
+        }
+        if self.restarts.len() >= self.max_per_minute as usize {
+            return false;
+        }
+        self.restarts.push_back(now);
+        true
     }
 }
 
@@ -161,6 +225,34 @@ mod tests {
         backoff.reset();
         assert_eq!(backoff.attempt(), 0);
         assert!(backoff.next_delay().is_some());
+    }
+
+    #[test]
+    fn jitter_stays_within_bounds() {
+        assert_eq!(jitter(0), 0);
+        for _ in 0..100 {
+            assert!(jitter(250) <= 250);
+        }
+        let mut backoff = Backoff::new(0).with_jitter(50);
+        let delay = backoff.next_delay().unwrap();
+        assert!(delay >= Duration::from_millis(100));
+        assert!(delay <= Duration::from_millis(150));
+    }
+
+    #[test]
+    fn restart_budget_enforces_sliding_window() {
+        let now = Instant::now();
+        let mut budget = RestartBudget::new(2);
+        assert!(budget.try_acquire(now));
+        assert!(budget.try_acquire(now + Duration::from_secs(10)));
+        assert!(!budget.try_acquire(now + Duration::from_secs(20)));
+        // After the window slides past the first restart, room frees up.
+        assert!(budget.try_acquire(now + Duration::from_secs(61)));
+        // 0 = unlimited.
+        let mut unlimited = RestartBudget::new(0);
+        for _ in 0..100 {
+            assert!(unlimited.try_acquire(now));
+        }
     }
 
     #[test]

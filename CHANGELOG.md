@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `--check` health-check mode: spawns the upstream once, runs a real
+  `initialize` + `tools/list`, prints server name/version/protocol/tool
+  count, exits 0/1 for CI use (`--check-timeout-ms`).
+- `--stats-file <PATH>`: atomic JSON snapshot of state, generation,
+  uptime, restarts, requests/responses forwarded, requests replayed,
+  buffered expiries, heartbeat pings, and last death reason.
+- Crash-loop protection: `--max-restarts-per-minute` rolling-window
+  restart budget and `--jitter-ms` randomized backoff spreading.
+- Optional JSON `--config` file (kebab-case keys, `env`, `command`;
+  unknown keys rejected) and repeatable `--env KEY=VALUE` upstream
+  environment overrides. CLI flags override config values.
+- `--log-format json` structured logging alongside the text default.
+- Fixed: giving up (max retries / restart budget) now exits promptly
+  even while the client stdin pipe is still open.
 - Repository polish: release/scorecard/CodeQL workflows, architecture docs,
   examples, logo, `CITATION.cff`, and community health files.
 

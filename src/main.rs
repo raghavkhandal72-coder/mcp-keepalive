@@ -13,9 +13,12 @@
 //! in-flight requests, so tools never vanish mid-session.
 
 mod buffer;
+mod check;
+mod config;
 mod jsonrpc;
 mod proxy;
 mod rehydrator;
+mod stats;
 mod supervisor;
 
 use std::fs::OpenOptions;
@@ -24,10 +27,26 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use tracing_subscriber::EnvFilter;
 
 use proxy::ProxyConfig;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum LogFormat {
+    Text,
+    Json,
+}
+
+impl LogFormat {
+    fn parse(value: &str) -> anyhow::Result<Self> {
+        match value {
+            "text" => Ok(Self::Text),
+            "json" => Ok(Self::Json),
+            other => anyhow::bail!("log-format must be \"text\" or \"json\", got {other:?}"),
+        }
+    }
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -39,33 +58,76 @@ Codex, ...) and any MCP server. If the server crashes or disconnects, mcp-keepal
 it, replays the initialize handshake, and re-delivers buffered and in-flight requests — the \
 client session never notices.\n\n\
 Example:\n  mcp-keepalive -- npx -y @modelcontextprotocol/server-filesystem /path/to/dir\n\n\
+Validate a server before wiring it up:\n  mcp-keepalive --check -- python my_server.py\n\n\
 All logs go to stderr (or --log-file); stdout is reserved for MCP protocol traffic. \
 Set RUST_LOG to control verbosity (e.g. RUST_LOG=debug)."
 )]
 struct Args {
     /// Maximum consecutive upstream restart attempts before giving up.
-    /// 0 (the default) retries forever with exponential backoff.
-    #[arg(long, default_value_t = 0)]
-    max_retries: u32,
+    /// 0 retries forever with exponential backoff. [default: 0]
+    #[arg(long)]
+    max_retries: Option<u32>,
 
     /// Idle heartbeat ping interval in milliseconds. The upstream is
     /// restarted if a ping goes unanswered. 0 disables heartbeat pings
-    /// (sleep/wake detection stays on).
-    #[arg(long, default_value_t = 30_000)]
-    heartbeat_ms: u64,
+    /// (sleep/wake detection stays on). [default: 30000]
+    #[arg(long)]
+    heartbeat_ms: Option<u64>,
 
     /// How long client requests may wait in the buffer while the
     /// upstream restarts before they are answered with a JSON-RPC error.
-    #[arg(long, default_value_t = 30_000)]
-    buffer_timeout_ms: u64,
+    /// [default: 30000]
+    #[arg(long)]
+    buffer_timeout_ms: Option<u64>,
+
+    /// Crash-loop protection: maximum restarts in any rolling
+    /// 60-second window before giving up. 0 = unlimited. [default: 0]
+    #[arg(long)]
+    max_restarts_per_minute: Option<u32>,
+
+    /// Random extra restart delay (0..=N ms) added to backoff, so
+    /// many proxies do not restart a shared server in sync.
+    /// [default: 0]
+    #[arg(long)]
+    jitter_ms: Option<u64>,
+
+    /// Set an environment variable for the upstream server
+    /// (KEY=VALUE). Repeatable; overrides the inherited environment
+    /// and config-file values.
+    #[arg(long = "env", value_name = "KEY=VALUE")]
+    env: Vec<String>,
+
+    /// Write a JSON stats snapshot (restarts, requests, uptime,
+    /// state) to this file, updated on lifecycle events and shutdown.
+    #[arg(long)]
+    stats_file: Option<PathBuf>,
 
     /// Write logs to this file instead of stderr.
     #[arg(long)]
     log_file: Option<PathBuf>,
 
-    /// The upstream MCP server command, after `--`.
+    /// Log format: human-readable text or structured JSON lines.
+    #[arg(long, value_enum)]
+    log_format: Option<LogFormat>,
+
+    /// JSON config file with any of the options above (kebab-case
+    /// keys) plus "env" and "command". CLI flags override the file.
+    #[arg(long)]
+    config: Option<PathBuf>,
+
+    /// Health-check mode: spawn the server once, run initialize +
+    /// tools/list, print a report, and exit 0 (healthy) or 1.
+    #[arg(long)]
+    check: bool,
+
+    /// Timeout for --check handshake steps, in milliseconds.
+    /// [default: 10000]
+    #[arg(long)]
+    check_timeout_ms: Option<u64>,
+
+    /// The upstream MCP server command, after `--`. May be omitted
+    /// when the config file provides "command".
     #[arg(
-        required = true,
         trailing_var_arg = true,
         allow_hyphen_values = true,
         value_name = "COMMAND"
@@ -93,7 +155,7 @@ impl Write for SharedFile {
     }
 }
 
-fn init_logging(log_file: Option<&PathBuf>) -> Result<()> {
+fn init_logging(log_file: Option<&PathBuf>, format: LogFormat) -> Result<()> {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
 
     // Stdout is the MCP protocol stream and must never carry logs.
@@ -105,17 +167,23 @@ fn init_logging(log_file: Option<&PathBuf>) -> Result<()> {
                 .open(path)
                 .with_context(|| format!("failed to open log file {}", path.display()))?;
             let writer = SharedFile(Arc::new(Mutex::new(file)));
-            tracing_subscriber::fmt()
+            let builder = tracing_subscriber::fmt()
                 .with_env_filter(filter)
                 .with_writer(move || writer.clone())
-                .with_ansi(false)
-                .init();
+                .with_ansi(false);
+            match format {
+                LogFormat::Text => builder.init(),
+                LogFormat::Json => builder.json().init(),
+            }
         }
         None => {
-            tracing_subscriber::fmt()
+            let builder = tracing_subscriber::fmt()
                 .with_env_filter(filter)
-                .with_writer(io::stderr)
-                .init();
+                .with_writer(io::stderr);
+            match format {
+                LogFormat::Text => builder.init(),
+                LogFormat::Json => builder.json().init(),
+            }
         }
     }
     Ok(())
@@ -124,21 +192,93 @@ fn init_logging(log_file: Option<&PathBuf>) -> Result<()> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
-    init_logging(args.log_file.as_ref())?;
+    let file = match &args.config {
+        Some(path) => config::FileConfig::load(path)?,
+        None => config::FileConfig::default(),
+    };
+
+    // CLI flags override config-file values, which override defaults.
+    let max_retries = args.max_retries.or(file.max_retries).unwrap_or(0);
+    let heartbeat_ms = args.heartbeat_ms.or(file.heartbeat_ms).unwrap_or(30_000);
+    let buffer_timeout_ms = args
+        .buffer_timeout_ms
+        .or(file.buffer_timeout_ms)
+        .unwrap_or(30_000);
+    let max_restarts_per_minute = args
+        .max_restarts_per_minute
+        .or(file.max_restarts_per_minute)
+        .unwrap_or(0);
+    let jitter_ms = args.jitter_ms.or(file.jitter_ms).unwrap_or(0);
+    let log_file = args
+        .log_file
+        .clone()
+        .or_else(|| file.log_file.as_ref().map(PathBuf::from));
+    let stats_file = args
+        .stats_file
+        .clone()
+        .or_else(|| file.stats_file.as_ref().map(PathBuf::from));
+    let log_format = match args.log_format {
+        Some(format) => format,
+        None => match &file.log_format {
+            Some(value) => LogFormat::parse(value)?,
+            None => LogFormat::Text,
+        },
+    };
+    let command = if args.command.is_empty() {
+        file.command.clone()
+    } else {
+        args.command.clone()
+    };
+    anyhow::ensure!(
+        !command.is_empty(),
+        "no upstream command given (expected `mcp-keepalive -- <command>...` \
+         or a \"command\" array in --config)"
+    );
+
+    // Config env first, then --env overrides on top.
+    let mut env: Vec<(String, String)> = file.env.clone().into_iter().collect();
+    for pair in &args.env {
+        let (key, value) = config::parse_env_pair(pair)?;
+        env.retain(|(existing, _)| existing != &key);
+        env.push((key, value));
+    }
+
+    init_logging(log_file.as_ref(), log_format)?;
+
+    if args.check {
+        let timeout = std::time::Duration::from_millis(args.check_timeout_ms.unwrap_or(10_000));
+        let report = check::run_check(&command, &env, timeout).await?;
+        println!("{}", report.render(&command));
+        return Ok(());
+    }
 
     tracing::info!(
-        command = %args.command.join(" "),
-        max_retries = args.max_retries,
-        heartbeat_ms = args.heartbeat_ms,
-        buffer_timeout_ms = args.buffer_timeout_ms,
+        command = %command.join(" "),
+        max_retries,
+        heartbeat_ms,
+        buffer_timeout_ms,
+        max_restarts_per_minute,
+        jitter_ms,
         "mcp-keepalive starting"
     );
 
-    proxy::run(ProxyConfig {
-        command: args.command,
-        max_retries: args.max_retries,
-        heartbeat_ms: args.heartbeat_ms,
-        buffer_timeout_ms: args.buffer_timeout_ms,
+    let result = proxy::run(ProxyConfig {
+        command,
+        max_retries,
+        heartbeat_ms,
+        buffer_timeout_ms,
+        env,
+        stats_file,
+        max_restarts_per_minute,
+        jitter_ms,
     })
-    .await
+    .await;
+    if let Err(err) = result {
+        // Exit explicitly: the client-stdin reader task may still be
+        // blocked on a live client pipe, and dropping the Tokio
+        // runtime would hang instead of reporting the failure.
+        eprintln!("Error: {err:#}");
+        std::process::exit(1);
+    }
+    Ok(())
 }

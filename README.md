@@ -54,6 +54,11 @@ the tool list may have changed. **The client connection never drops.**
 | 🌙 **Sleep/wake aware** | Wall-clock vs monotonic-clock divergence detects OS sleep and proactively restarts a possibly-stale upstream. |
 | 🔔 **Hot-reload friendly** | Emits `notifications/tools/list_changed` after recovery, so edited servers' new tools show up without a client restart. |
 | 🧼 **Protocol-clean** | Stdout carries MCP traffic only. All logs go to stderr or `--log-file`; upstream stderr is forwarded into the log stream. |
+| 🩺 **Health check** | `--check` spawns the server once, runs a real `initialize` + `tools/list`, prints a report, exits 0/1 — prove a command speaks MCP before wiring it into a client. |
+| 📊 **Stats file** | `--stats-file` mirrors restarts, requests, replays, uptime, and state to JSON (atomic writes) for dashboards and shell prompts. |
+| 🛑 **Crash-loop budget** | `--max-restarts-per-minute` caps restarts in a rolling window; `--jitter-ms` spreads restart timing. |
+| ⚙️ **Config + env** | Optional JSON `--config` file (command, env, every flag) and repeatable `--env KEY=VALUE` upstream overrides. CLI always wins. |
+| 🪵 **Structured logs** | `--log-format json` for log pipelines; text by default. |
 | 🦀 **Single Rust binary** | No runtime dependencies. Clean shutdown on client disconnect, SIGINT, and SIGTERM; no orphaned servers (`kill_on_drop`). |
 
 ## 📦 Install
@@ -206,20 +211,31 @@ job here.
 ## 🛠️ CLI reference
 
 ```text
-mcp-keepalive [OPTIONS] -- <COMMAND>...
+mcp-keepalive [OPTIONS] [-- <COMMAND>...]
 
 Options:
-      --max-retries <N>         Maximum consecutive restart attempts before
-                                giving up. 0 retries forever. [default: 0]
-      --heartbeat-ms <MS>       Idle heartbeat ping interval. The upstream
-                                is restarted if a ping goes unanswered.
-                                0 disables pings. [default: 30000]
-      --buffer-timeout-ms <MS>  How long client requests may wait while the
-                                upstream restarts before they are answered
-                                with a JSON-RPC error. [default: 30000]
-      --log-file <PATH>         Write logs to this file instead of stderr.
-  -h, --help                    Print help.
-  -V, --version                 Print version.
+      --max-retries <N>             Consecutive restart attempts before
+                                    giving up. 0 retries forever. [default: 0]
+      --heartbeat-ms <MS>           Idle heartbeat ping interval; unanswered
+                                    ping restarts upstream. 0 disables.
+                                    [default: 30000]
+      --buffer-timeout-ms <MS>      How long requests may wait during a
+                                    restart before a JSON-RPC error.
+                                    [default: 30000]
+      --max-restarts-per-minute <N> Crash-loop protection: max restarts in
+                                    any rolling 60s window. 0 = unlimited.
+      --jitter-ms <MS>              Random extra restart delay (0..=N ms).
+      --env <KEY=VALUE>             Set env var for upstream. Repeatable.
+      --stats-file <PATH>           JSON stats snapshot, updated on events.
+      --log-file <PATH>             Write logs to this file instead of stderr.
+      --log-format <text|json>      Structured JSON logs for pipelines.
+      --config <PATH>               JSON config file (kebab-case keys +
+                                    "env" + "command"). CLI overrides file.
+      --check                       Health-check: initialize + tools/list,
+                                    print report, exit 0/1.
+      --check-timeout-ms <MS>       --check step timeout. [default: 10000]
+  -h, --help                        Print help.
+  -V, --version                     Print version.
 ```
 
 Set `RUST_LOG=debug` for verbose diagnostics.
@@ -228,6 +244,52 @@ Heartbeat details: pings fire only when the upstream is idle and quiet, and
 only idle time counts against the deadline — a long tool call on a
 single-threaded server won't get it killed. If a server errors on `ping`,
 heartbeat pings disable themselves for the session.
+
+## 🧰 Operator features
+
+**Validate a server before wiring it up** (real output against the
+bundled mock server):
+
+```console
+$ mcp-keepalive --check -- python3 examples/mock_mcp_server.py
+✓ MCP server OK: mock-mcp-server v0.1.0 (protocol 2024-11-05, 1 tool(s))
+  command: python3 examples/mock_mcp_server.py
+  handshake+tools/list in 46 ms
+```
+
+Exit code is 0 when healthy, 1 when the command cannot spawn, does not
+answer `initialize` within `--check-timeout-ms`, or rejects it — so it
+drops straight into CI.
+
+**Watch it work** with `--stats-file`. After the crash-recovery demo
+above, the snapshot reads (real output, trimmed):
+
+```json
+{
+  "state": "down", "generation": 2, "uptime_secs": 1,
+  "restarts": 1, "requests_forwarded": 3, "responses_forwarded": 3,
+  "requests_replayed": 1, "buffered_expired": 0, "heartbeat_pings": 0,
+  "last_death_reason": "upstream closed stdout (crashed or exited)"
+}
+```
+
+**Long commands** belong in a config file instead of client JSON:
+
+```json
+{
+  "max-restarts-per-minute": 6,
+  "jitter-ms": 250,
+  "log-format": "json",
+  "stats-file": "/tmp/mcp-keepalive-stats.json",
+  "env": { "API_KEY": "..." },
+  "command": ["npx", "-y", "@modelcontextprotocol/server-filesystem", "/path"]
+}
+```
+
+```sh
+mcp-keepalive --config keepalive.json            # command from file
+mcp-keepalive --config keepalive.json --env DEBUG=1 -- other-server
+```
 
 ## ⚠️ Honest limitations
 
@@ -256,7 +318,8 @@ only ever sees the original.
 **What if the server crashes in a loop?**
 Backoff caps restart attempts at one per 5 s. With `--max-retries N` the
 proxy eventually answers buffered requests with an error and exits instead
-of retrying forever.
+of retrying forever. `--max-restarts-per-minute N` adds a rolling-window
+budget on top, so even the retry-forever default stops a tight crash loop.
 
 **Can I use it for hot-reload while developing a server?**
 Yes — kill/restart your server (or let it crash) and the client session
@@ -272,7 +335,7 @@ protocol stream.
       them on version tags)
 - [ ] Optional replay policy per tool (e.g. never replay non-idempotent
       tools, fail fast instead)
-- [ ] Metrics endpoint / structured restart events
+- [x] Structured restart events (`--stats-file` JSON + `--log-format json`)
 - [ ] HTTP transport support
 
 Ideas and votes welcome in [issues](https://github.com/raghavkhandal72-coder/mcp-keepalive/issues).

@@ -1,6 +1,6 @@
 # Architecture
 
-`mcp-keepalive` is a single Rust binary (~1,350 lines) that proxies MCP
+`mcp-keepalive` is a single Rust binary (~2,050 lines) that proxies MCP
 stdio traffic between a client (Claude Desktop, Cursor, …) and an upstream
 MCP server process, and keeps the client session alive across upstream
 crashes, restarts, and OS sleep/wake.
@@ -20,9 +20,12 @@ client ──stdin/stdout──▶ mcp-keepalive ──stdin/stdout──▶ ups
 | --- | --- |
 | `src/main.rs` | CLI parsing (clap), tracing setup (stderr or `--log-file` only), signal handling, wiring. |
 | `src/proxy.rs` | The bidirectional forwarding loop: client→upstream and upstream→client pumps, heartbeat scheduling, crash detection, recovery orchestration. |
-| `src/supervisor.rs` | Spawning the upstream process, exponential-backoff restarts (100 ms → 5 s cap), `kill_on_drop`, sleep/wake gap detection. |
+| `src/supervisor.rs` | Spawning the upstream process (with env overrides), exponential-backoff restarts (100 ms → 5 s cap, optional jitter), rolling-window restart budget, `kill_on_drop`, sleep/wake gap detection. |
 | `src/rehydrator.rs` | Caches the `initialize` request + `notifications/initialized` from the live session and replays them to a fresh upstream under an internal id. |
 | `src/buffer.rs` | Tracks in-flight client requests (sent, unanswered) and requests that arrive while the upstream is down; flushes them in original order after recovery. |
+| `src/check.rs` | `--check` health-check: one-shot spawn, real `initialize` + `tools/list`, report + exit code. |
+| `src/config.rs` | Optional JSON config file parsing (unknown keys rejected) and `--env KEY=VALUE` validation. |
+| `src/stats.rs` | Runtime counters + atomic JSON stats snapshot (`--stats-file`). |
 | `src/jsonrpc.rs` | Minimal JSON-RPC 2.0 helpers for newline-delimited MCP stdio framing. Never rewrites payloads it does not need to touch. |
 
 ## Data flow (happy path)
@@ -77,8 +80,9 @@ Recovery sequence in detail:
 - **Stdout is protocol-only.** All logging goes to stderr or `--log-file`;
   upstream stderr is forwarded into the log stream. A single stray log
   line on stdout would corrupt the client's parser.
-- **No config file.** The wrapped command *is* the configuration; flags
-  cover the few knobs (retries, heartbeat, buffer timeout, log file).
+- **Config file is optional.** The wrapped command *is* the default
+  configuration; `--config` JSON exists for long commands/env sets, and
+  CLI flags always override file values.
 - **Stateful servers stay stateful.** Rehydration restores the MCP
   session, not server-internal state (open files, in-memory caches).
   Servers that keep critical state only in memory will still lose it.
@@ -88,4 +92,8 @@ Recovery sequence in detail:
 `tests/crash_recovery.rs` drives the real binary against a mock MCP server
 that crashes without responding on its 2nd tool call and asserts the
 client receives exactly one response per request across the restart.
-Unit tests cover framing, buffering, backoff, and handshake replay.
+`tests/features.rs` covers `--check` (healthy + non-MCP), `--config` +
+`--env` precedence + `--stats-file` contents + JSON log validity, and
+the restart budget stopping a crash loop. Unit tests cover framing,
+buffering, backoff/jitter, restart budget, config parsing, stats
+snapshots, and handshake replay.
