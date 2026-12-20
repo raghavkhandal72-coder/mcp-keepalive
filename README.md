@@ -121,6 +121,7 @@ Wrap any MCP server command:
 mcp-keepalive -- npx -y @modelcontextprotocol/server-filesystem /path/to/dir
 mcp-keepalive -- uvx mcp-server-git --repository /path/to/repo
 mcp-keepalive -- python my_server.py
+mcp-keepalive -- ./my-swift-mcp-server   # language-agnostic: Swift MCP servers work too
 ```
 
 ### Claude Desktop
