@@ -1,0 +1,23 @@
+{
+  "version": "0.2.0",
+  "description": "Keep MCP servers alive: crash restart, handshake replay, request replay",
+  "homepage": "https://github.com/raghavkhandal72-coder/mcp-keepalive",
+  "license": "MIT OR Apache-2.0",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/raghavkhandal72-coder/mcp-keepalive/releases/download/v0.2.0/mcp-keepalive-v0.2.0-x86_64-pc-windows-msvc.zip",
+      "hash": "REPLACE_WITH_RELEASE_ASSET_SHA256"
+    }
+  },
+  "bin": [
+    "mcp-keepalive.exe"
+  ],
+  "checkver": "github",
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/raghavkhandal72-coder/mcp-keepalive/releases/download/v$version/mcp-keepalive-v$version-x86_64-pc-windows-msvc.zip"
+      }
+    }
+  }
+}

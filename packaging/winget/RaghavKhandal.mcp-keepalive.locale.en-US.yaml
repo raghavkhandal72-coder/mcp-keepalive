@@ -1,0 +1,10 @@
+PackageIdentifier: RaghavKhandal.mcp-keepalive
+PackageVersion: 0.2.0
+PackageLocale: en-US
+Publisher: Raghav Khandal
+PackageName: mcp-keepalive
+PackageUrl: https://github.com/raghavkhandal72-coder/mcp-keepalive
+License: MIT OR Apache-2.0
+ShortDescription: "Keep MCP servers alive: crash restart, handshake replay, request replay"
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0
