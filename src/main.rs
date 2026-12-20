@@ -15,6 +15,7 @@
 mod buffer;
 mod check;
 mod config;
+mod http;
 mod init;
 mod jsonrpc;
 mod proxy;
@@ -158,8 +159,21 @@ struct Args {
     #[arg(long)]
     replay_timeout_ms: Option<u64>,
 
+    /// Streamable HTTP transport: proxy to a remote MCP server at
+    /// this URL instead of spawning a stdio command. Session id is
+    /// preserved; on connection loss or session expiry the proxy
+    /// re-initializes and replays the failed request.
+    /// Example: mcp-keepalive --http https://example.com/mcp
+    #[arg(long, value_name = "URL", conflicts_with_all = ["check", "replay"])]
+    http: Option<String>,
+
+    /// Extra HTTP header for --http mode ("Name: Value"), e.g.
+    /// --http-header "Authorization: Bearer …". Repeatable.
+    #[arg(long = "http-header", value_name = "NAME: VALUE")]
+    http_headers: Vec<String>,
+
     /// The upstream MCP server command, after `--`. May be omitted
-    /// when the config file provides "command".
+    /// when the config file provides "command" or --http is used.
     #[arg(
         trailing_var_arg = true,
         allow_hyphen_values = true,
@@ -329,9 +343,14 @@ async fn main() -> Result<()> {
         args.command.clone()
     };
     anyhow::ensure!(
-        !command.is_empty(),
-        "no upstream command given (expected `mcp-keepalive -- <command>...` \
-         or a \"command\" array in --config)"
+        !command.is_empty() || args.http.is_some(),
+        "no upstream command given (expected `mcp-keepalive -- <command>...`, \
+         `mcp-keepalive --http <url>`, or a \"command\" array in --config)"
+    );
+    anyhow::ensure!(
+        args.http.is_none() || command.is_empty(),
+        "--http takes no server command (got both a URL and `{}`)",
+        command.join(" ")
     );
 
     // Config env first, then --env overrides on top.
@@ -343,6 +362,32 @@ async fn main() -> Result<()> {
     }
 
     init_logging(log_file.as_ref(), log_format)?;
+
+    if let Some(url) = &args.http {
+        let mut headers = Vec::new();
+        for raw in &args.http_headers {
+            let (name, value) = raw.split_once(':').ok_or_else(|| {
+                anyhow::anyhow!("--http-header must be \"Name: Value\", got {raw:?}")
+            })?;
+            headers.push((name.trim().to_owned(), value.trim().to_owned()));
+        }
+        let result = http::run(http::HttpConfig {
+            url: url.clone(),
+            headers,
+            max_retries,
+            heartbeat_ms,
+            buffer_timeout_ms,
+            jitter_ms,
+            stats_file,
+            record_file,
+        })
+        .await;
+        if let Err(err) = result {
+            eprintln!("Error: {err:#}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
 
     if let Some(recording) = &args.replay {
         let speed = args.replay_speed.unwrap_or(10.0);
