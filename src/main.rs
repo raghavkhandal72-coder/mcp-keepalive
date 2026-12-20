@@ -15,6 +15,7 @@
 mod buffer;
 mod check;
 mod config;
+mod demo;
 mod http;
 mod init;
 mod jsonrpc;
@@ -27,7 +28,7 @@ mod supervisor;
 mod tui;
 
 use std::fs::OpenOptions;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -224,8 +225,11 @@ fn init_logging(log_file: Option<&PathBuf>, format: LogFormat) -> Result<()> {
             }
         }
         None => {
+            // NO_COLOR or non-TTY stderr: no ANSI escapes in logs.
+            let ansi = std::env::var_os("NO_COLOR").is_none() && io::stderr().is_terminal();
             let builder = tracing_subscriber::fmt()
                 .with_env_filter(filter)
+                .with_ansi(ansi)
                 .with_writer(io::stderr);
             match format {
                 LogFormat::Text => builder.init(),
@@ -288,6 +292,9 @@ async fn main() -> Result<()> {
         let report = init::run_init("mcp-keepalive", &opts)?;
         print!("{}", init::render_report("mcp-keepalive", &opts, &report));
         return Ok(());
+    }
+    if std::env::args().nth(1).as_deref() == Some("demo") {
+        return demo::run();
     }
     // `tui` is a human-only viewer subcommand, intercepted like
     // `init` so proxy mode (and its stdout) is never touched.

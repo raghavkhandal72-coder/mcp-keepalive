@@ -63,6 +63,34 @@ pub struct App {
     pub title: String,
 }
 
+/// NO_COLOR (https://no-color.org): any value disables TUI colors.
+fn no_color() -> bool {
+    std::env::var_os("NO_COLOR").is_some()
+}
+fn style_fg(c: Color) -> Style {
+    if no_color() {
+        Style::default()
+    } else {
+        Style::default().fg(c)
+    }
+}
+#[allow(dead_code)]
+fn style_bg(c: Color) -> Style {
+    if no_color() {
+        Style::default()
+    } else {
+        Style::default().bg(c)
+    }
+}
+#[allow(dead_code)]
+fn style_fg_bg(fg: Color, bg: Color) -> Style {
+    if no_color() {
+        Style::default()
+    } else {
+        Style::default().fg(fg).bg(bg)
+    }
+}
+
 fn message_label(rec: &Record) -> (String, bool) {
     let msg = rec.message.as_ref();
     let method = msg
@@ -248,9 +276,9 @@ impl App {
 
 fn pane_style(active: bool) -> Style {
     if active {
-        Style::default().fg(Color::Cyan)
+        style_fg(Color::Cyan)
     } else {
-        Style::default().fg(Color::DarkGray)
+        style_fg(Color::DarkGray)
     }
 }
 
@@ -281,11 +309,8 @@ pub fn draw(frame: &mut Frame, app: &App) {
                 Color::White
             };
             ListItem::new(Line::from(vec![
-                Span::styled(
-                    format!("{secs:>8.3}s "),
-                    Style::default().fg(Color::DarkGray),
-                ),
-                Span::styled(item.label.clone(), Style::default().fg(color)),
+                Span::styled(format!("{secs:>8.3}s "), style_fg(Color::DarkGray)),
+                Span::styled(item.label.clone(), style_fg(color)),
             ]))
         })
         .collect();
@@ -373,7 +398,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         " ↑/↓ navigate · / filter · Tab switch pane · q quit ".to_string()
     };
     frame.render_widget(
-        Paragraph::new(bar).style(Style::default().fg(Color::DarkGray)),
+        Paragraph::new(bar).style(style_fg(Color::DarkGray)),
         chunks[1],
     );
 }
