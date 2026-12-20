@@ -23,6 +23,7 @@ mod rehydrator;
 mod replay;
 mod stats;
 mod supervisor;
+mod tui;
 
 use std::fs::OpenOptions;
 use std::io::{self, Write};
@@ -60,7 +61,7 @@ impl LogFormat {
 Codex, ...) and any MCP server. If the server crashes or disconnects, mcp-keepalive restarts \
 it, replays the initialize handshake, and re-delivers buffered and in-flight requests — the \
 client session never notices.\n\n\
-Auto-setup (wrap every server in your client config):\n  mcp-keepalive init --client cursor\n\nExample:\n  mcp-keepalive -- npx -y @modelcontextprotocol/server-filesystem /path/to/dir\n\n\
+Auto-setup (wrap every server in your client config):\n  mcp-keepalive init --client cursor\n\nView a recorded session in a 2-pane TUI:\n  mcp-keepalive tui --replay session.jsonl\n\nExample:\n  mcp-keepalive -- npx -y @modelcontextprotocol/server-filesystem /path/to/dir\n\n\
 Validate a server before wiring it up:\n  mcp-keepalive --check -- python my_server.py\n\n\
 Record a session and replay it later without an AI client:\n  \
 mcp-keepalive --record session.jsonl -- python my_server.py\n  \
@@ -240,6 +241,22 @@ struct InitArgs {
     dry_run: bool,
 }
 
+/// `mcp-keepalive tui --replay <session.jsonl> [--stats-file <path>]`
+/// — 2-pane terminal viewer for a recorded session.
+#[derive(Debug, Parser)]
+#[command(
+    name = "mcp-keepalive tui",
+    about = "View a recorded session (timeline + event JSON + stats) in a 2-pane TUI"
+)]
+struct TuiArgs {
+    /// Recorded session file from `--record`.
+    #[arg(long)]
+    replay: Option<PathBuf>,
+    /// Stats JSON file from `--stats-file` to show live state.
+    #[arg(long)]
+    stats_file: Option<PathBuf>,
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     // `init` is a subcommand; everything else is the proxy CLI above
@@ -257,6 +274,17 @@ async fn main() -> Result<()> {
         let report = init::run_init("mcp-keepalive", &opts)?;
         print!("{}", init::render_report("mcp-keepalive", &opts, &report));
         return Ok(());
+    }
+    // `tui` is a human-only viewer subcommand, intercepted like
+    // `init` so proxy mode (and its stdout) is never touched.
+    if std::env::args().nth(1).as_deref() == Some("tui") {
+        let tui_args = TuiArgs::parse_from(
+            std::iter::once("mcp-keepalive tui".to_string()).chain(std::env::args().skip(2)),
+        );
+        if tui_args.replay.is_none() && tui_args.stats_file.is_none() {
+            anyhow::bail!("tui needs --replay <session.jsonl> and/or --stats-file <path>");
+        }
+        return tui::run(tui_args.replay.as_deref(), tui_args.stats_file.as_deref());
     }
     let args = Args::parse();
     let file = match &args.config {

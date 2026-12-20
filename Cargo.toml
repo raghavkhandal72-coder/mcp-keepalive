@@ -7,12 +7,14 @@ description = "Zero-config hot-reload and session rehydration proxy for Model Co
 license = "MIT"
 repository = "https://github.com/raghavkhandal72-coder/mcp-keepalive"
 homepage = "https://github.com/raghavkhandal72-coder/mcp-keepalive"
-keywords = ["mcp", "model-context-protocol", "proxy", "keepalive"]
+keywords = ["mcp", "mcp", "proxy", "keepalive"]
 categories = ["command-line-utilities", "network-programming"]
 
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
+crossterm = "0.29.0"
+ratatui = "0.29.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["full"] }
