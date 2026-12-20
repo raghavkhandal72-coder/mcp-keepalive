@@ -277,6 +277,22 @@ struct TuiArgs {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("completions") {
+        use clap::CommandFactory;
+        let shell: clap_complete::Shell = std::env::args()
+            .nth(2)
+            .as_deref()
+            .unwrap_or("bash")
+            .parse()
+            .unwrap_or(clap_complete::Shell::Bash);
+        clap_complete::generate(
+            shell,
+            &mut Args::command(),
+            "mcp-keepalive",
+            &mut std::io::stdout(),
+        );
+        return Ok(());
+    }
     // `init` is a subcommand; everything else is the proxy CLI above
     // (whose trailing server command would swallow a clap subcommand).
     if std::env::args().nth(1).as_deref() == Some("init") {
