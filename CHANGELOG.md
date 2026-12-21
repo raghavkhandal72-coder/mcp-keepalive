@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `doctor` subcommand: step-by-step MCP server diagnosis —
+  command-on-PATH resolution, spawn, `initialize` handshake with
+  latency, `tools/list` count/names, `ping`, stdout-purity warning,
+  and clean-shutdown check (stdin close / session DELETE) — each
+  PASS/WARN/FAIL with a concrete fix hint and the server's stderr
+  tail on failure. Works for stdio commands
+  (`doctor -- <command>`, `--env` supported) and Streamable HTTP
+  (`doctor --http <url> [--http-header …]`); `--json` for CI,
+  `--timeout-ms` / `--shutdown-timeout-ms` to tune. Exit 0 when
+  nothing FAILs (warnings allowed), 1 otherwise.
 - Stay-in-the-loop notifications (all opt-in, stdout untouched):
   friendly stderr `connected — thank you for connecting` line after
   the handshake (`--quiet` hides it), `--bell` terminal ring on

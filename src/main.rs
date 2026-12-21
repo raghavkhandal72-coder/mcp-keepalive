@@ -16,6 +16,7 @@ mod buffer;
 mod check;
 mod config;
 mod demo;
+mod doctor;
 mod http;
 mod init;
 mod jsonrpc;
@@ -66,6 +67,7 @@ it, replays the initialize handshake, and re-delivers buffered and in-flight req
 client session never notices.\n\n\
 Auto-setup (wrap every server in your client config):\n  mcp-keepalive init --client cursor\n\nView a recorded session in a 2-pane TUI:\n  mcp-keepalive tui --replay session.jsonl\n\nExample:\n  mcp-keepalive -- npx -y @modelcontextprotocol/server-filesystem /path/to/dir\n\n\
 Validate a server before wiring it up:\n  mcp-keepalive --check -- python my_server.py\n\n\
+Diagnose a broken setup step by step (PATH, spawn, handshake, tools, shutdown):\n  mcp-keepalive doctor -- python my_server.py\n\n\
 Record a session and replay it later without an AI client:\n  \
 mcp-keepalive --record session.jsonl -- python my_server.py\n  \
 mcp-keepalive --replay session.jsonl -- python my_server.py\n\n\
@@ -299,6 +301,41 @@ struct TuiArgs {
     stats_file: Option<PathBuf>,
 }
 
+/// `mcp-keepalive doctor [--http URL] [--json] -- <server command...>`
+/// — step-by-step diagnosis with PASS/WARN/FAIL and fix hints.
+#[derive(Debug, Parser)]
+#[command(
+    name = "mcp-keepalive doctor",
+    about = "Diagnose an MCP server step by step: command on PATH, spawn, initialize latency, tools/list, ping, clean shutdown — with fix hints"
+)]
+struct DoctorArgs {
+    /// Diagnose a Streamable HTTP endpoint instead of a stdio command.
+    #[arg(long, value_name = "URL")]
+    http: Option<String>,
+    /// Extra HTTP header for --http ("Name: Value"). Repeatable.
+    #[arg(long = "http-header", value_name = "NAME: VALUE")]
+    http_headers: Vec<String>,
+    /// Set an environment variable for the server (KEY=VALUE). Repeatable.
+    #[arg(long = "env", value_name = "KEY=VALUE")]
+    env: Vec<String>,
+    /// Per-step timeout in milliseconds. [default: 10000]
+    #[arg(long)]
+    timeout_ms: Option<u64>,
+    /// How long to wait for clean shutdown after stdin closes. [default: 3000]
+    #[arg(long)]
+    shutdown_timeout_ms: Option<u64>,
+    /// Emit the report as JSON (for CI) instead of text.
+    #[arg(long)]
+    json: bool,
+    /// The MCP server command to diagnose, after `--`.
+    #[arg(
+        trailing_var_arg = true,
+        allow_hyphen_values = true,
+        value_name = "COMMAND"
+    )]
+    command: Vec<String>,
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     if std::env::args().nth(1).as_deref() == Some("completions") {
@@ -335,6 +372,52 @@ async fn main() -> Result<()> {
     }
     if std::env::args().nth(1).as_deref() == Some("demo") {
         return demo::run();
+    }
+    // `doctor` is a diagnostic subcommand, intercepted like `init`
+    // so the trailing server command is parsed as doctor's own.
+    if std::env::args().nth(1).as_deref() == Some("doctor") {
+        let doctor_args = DoctorArgs::parse_from(
+            std::iter::once("mcp-keepalive doctor".to_string()).chain(std::env::args().skip(2)),
+        );
+        anyhow::ensure!(
+            doctor_args.http.is_some() != !doctor_args.command.is_empty(),
+            "usage: mcp-keepalive doctor -- <server command...>  OR  \
+             mcp-keepalive doctor --http <url>"
+        );
+        let opts = doctor::DoctorOptions {
+            timeout: std::time::Duration::from_millis(doctor_args.timeout_ms.unwrap_or(10_000)),
+            shutdown_timeout: std::time::Duration::from_millis(
+                doctor_args.shutdown_timeout_ms.unwrap_or(3_000),
+            ),
+        };
+        let report = if let Some(url) = &doctor_args.http {
+            let mut headers = Vec::new();
+            for raw in &doctor_args.http_headers {
+                let (name, value) = raw.split_once(':').ok_or_else(|| {
+                    anyhow::anyhow!("--http-header must be \"Name: Value\", got {raw:?}")
+                })?;
+                headers.push((name.trim().to_owned(), value.trim().to_owned()));
+            }
+            doctor::run_doctor_http(url, &headers, &opts).await
+        } else {
+            let mut env = Vec::new();
+            for pair in &doctor_args.env {
+                env.push(config::parse_env_pair(pair)?);
+            }
+            doctor::run_doctor_stdio(&doctor_args.command, &env, &opts).await
+        };
+        if doctor_args.json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report.to_json()).unwrap()
+            );
+        } else {
+            print!("{}", report.render());
+        }
+        if report.failed() {
+            std::process::exit(1);
+        }
+        return Ok(());
     }
     // `tui` is a human-only viewer subcommand, intercepted like
     // `init` so proxy mode (and its stdout) is never touched.

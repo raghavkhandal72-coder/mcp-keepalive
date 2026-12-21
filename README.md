@@ -62,6 +62,7 @@ the tool list may have changed. **The client connection never drops.**
 | 🔔 **Hot-reload friendly** | Emits `notifications/tools/list_changed` after recovery, so edited servers' new tools show up without a client restart. |
 | 🧼 **Protocol-clean** | Stdout carries MCP traffic only. All logs go to stderr or `--log-file`; upstream stderr is forwarded into the log stream. |
 | 🩺 **Health check** | `--check` spawns the server once, runs a real `initialize` + `tools/list`, prints a report, exits 0/1 — prove a command speaks MCP before wiring it into a client. |
+| 🔍 **Doctor** | `mcp-keepalive doctor -- <command>` diagnoses step by step — command on PATH, spawn, handshake latency, `tools/list`, `ping`, clean shutdown — PASS/WARN/FAIL with a fix hint per failure, `--json` for CI, `--http` for remote endpoints. |
 | 📊 **Stats file** | `--stats-file` mirrors restarts, requests, replays, uptime, and state to JSON (atomic writes) for dashboards and shell prompts. |
 | 🛑 **Crash-loop budget** | `--max-restarts-per-minute` caps restarts in a rolling window; `--jitter-ms` spreads restart timing. |
 | ⚙️ **Config + env** | Optional JSON `--config` file (command, env, every flag) and repeatable `--env KEY=VALUE` upstream overrides. CLI always wins. |
@@ -283,6 +284,16 @@ Options:
                                     (https, or http on localhost).
       --quiet                       Hide the friendly connected line.
   -h, --help                        Print help.
+
+Subcommands:
+  init --client <CLIENT>            Wrap every server in a client
+                                    config with mcp-keepalive.
+  doctor [--http URL] [--json]      Step-by-step diagnosis with
+         [--timeout-ms MS]          PASS/WARN/FAIL + fix hints.
+         [--env KEY=VALUE] -- <COMMAND>
+  tui --replay <FILE>               2-pane recorded-session viewer.
+  demo                              Self-contained crash-recovery demo.
+  completions <SHELL>               Shell completions.
   -V, --version                     Print version.
 ```
 
@@ -335,6 +346,35 @@ $ mcp-keepalive --check -- python3 examples/mock_mcp_server.py
 Exit code is 0 when healthy, 1 when the command cannot spawn, does not
 answer `initialize` within `--check-timeout-ms`, or rejects it — so it
 drops straight into CI.
+
+**When it is not healthy, ask the doctor** — every stage separately,
+with the fix for the stage that broke (real output, same mock server):
+
+```console
+$ mcp-keepalive doctor -- python3 examples/mock_mcp_server.py
+🩺 mcp-keepalive doctor
+   target: python3 examples/mock_mcp_server.py
+
+  ✓ [PASS] command on PATH        /usr/bin/python3
+  ✓ [PASS] spawn                  pid 23883 (0 ms)
+  ✓ [PASS] initialize             mock-mcp-server v0.1.0 (protocol 2024-11-05) (101 ms)
+  ✓ [PASS] tools/list             1 tool(s): counter (0 ms)
+  ✓ [PASS] ping                   pong (0 ms)
+  ✓ [PASS] clean shutdown         exited on stdin close (exit status: 0) (9 ms)
+
+  6 passed, 0 warning(s), 0 failed
+  ✓ healthy — thank you for connecting 🙏 wrap it with: mcp-keepalive -- <command>
+```
+
+Doctor also catches the classic silent killers: command not on PATH,
+banners polluting stdout (WARN — strict clients break), a server that
+rejects `ping` (heartbeat would restart it; hint says
+`--heartbeat-ms 0`), and servers that ignore stdin-close instead of
+exiting. On failure it prints the server's last stderr lines.
+`doctor --http <url> [--http-header …]` does the same for Streamable
+HTTP endpoints (including session-DELETE shutdown), and `--json`
+emits the report machine-readably. Exit 0 = no FAIL (warnings
+allowed), 1 = at least one FAIL.
 
 **Watch it work** with `--stats-file`. After the crash-recovery demo
 above, the snapshot reads (real output, trimmed):
