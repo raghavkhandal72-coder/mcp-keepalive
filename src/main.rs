@@ -12,6 +12,7 @@
 //! MCP handshake to the new process and re-delivers buffered and
 //! in-flight requests, so tools never vanish mid-session.
 
+mod bench;
 mod buffer;
 mod check;
 mod config;
@@ -68,6 +69,7 @@ client session never notices.\n\n\
 Auto-setup (wrap every server in your client config):\n  mcp-keepalive init --client cursor\n\nView a recorded session in a 2-pane TUI:\n  mcp-keepalive tui --replay session.jsonl\n\nExample:\n  mcp-keepalive -- npx -y @modelcontextprotocol/server-filesystem /path/to/dir\n\n\
 Validate a server before wiring it up:\n  mcp-keepalive --check -- python my_server.py\n\n\
 Diagnose a broken setup step by step (PATH, spawn, handshake, tools, shutdown):\n  mcp-keepalive doctor -- python my_server.py\n\n\
+Measure cold-start latency over repeated fresh connections:\n  mcp-keepalive bench --rounds 20 -- python my_server.py\n\n\
 Record a session and replay it later without an AI client:\n  \
 mcp-keepalive --record session.jsonl -- python my_server.py\n  \
 mcp-keepalive --replay session.jsonl -- python my_server.py\n\n\
@@ -336,6 +338,41 @@ struct DoctorArgs {
     command: Vec<String>,
 }
 
+/// `mcp-keepalive bench [--rounds N] [--http URL] [--json] -- <server command...>`
+/// — repeated cold-start latency (initialize/tools/list/ping).
+#[derive(Debug, Parser)]
+#[command(
+    name = "mcp-keepalive bench",
+    about = "Benchmark MCP cold start: N fresh connections, initialize/tools/list/ping latency min/median/p95/max + success rate"
+)]
+struct BenchArgs {
+    /// Number of fresh-connection rounds. [default: 10]
+    #[arg(long)]
+    rounds: Option<usize>,
+    /// Bench a Streamable HTTP endpoint instead of a stdio command.
+    #[arg(long, value_name = "URL")]
+    http: Option<String>,
+    /// Extra HTTP header for --http ("Name: Value"). Repeatable.
+    #[arg(long = "http-header", value_name = "NAME: VALUE")]
+    http_headers: Vec<String>,
+    /// Set an environment variable for the server (KEY=VALUE). Repeatable.
+    #[arg(long = "env", value_name = "KEY=VALUE")]
+    env: Vec<String>,
+    /// Per-phase timeout in milliseconds. [default: 10000]
+    #[arg(long)]
+    timeout_ms: Option<u64>,
+    /// Emit the report as JSON (for CI) instead of text.
+    #[arg(long)]
+    json: bool,
+    /// The MCP server command to bench, after `--`.
+    #[arg(
+        trailing_var_arg = true,
+        allow_hyphen_values = true,
+        value_name = "COMMAND"
+    )]
+    command: Vec<String>,
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     if std::env::args().nth(1).as_deref() == Some("completions") {
@@ -407,6 +444,54 @@ async fn main() -> Result<()> {
             doctor::run_doctor_stdio(&doctor_args.command, &env, &opts).await
         };
         if doctor_args.json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report.to_json()).unwrap()
+            );
+        } else {
+            print!("{}", report.render());
+        }
+        if report.failed() {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    // `bench` is a diagnostic subcommand, intercepted like `doctor`.
+    if std::env::args().nth(1).as_deref() == Some("bench") {
+        let bench_args = BenchArgs::parse_from(
+            std::iter::once("mcp-keepalive bench".to_string()).chain(std::env::args().skip(2)),
+        );
+        anyhow::ensure!(
+            bench_args.http.is_some() != !bench_args.command.is_empty(),
+            "usage: mcp-keepalive bench -- <server command...>  OR  \
+             mcp-keepalive bench --http <url>"
+        );
+        let rounds = bench_args.rounds.unwrap_or(10);
+        anyhow::ensure!(
+            (1..=1000).contains(&rounds),
+            "--rounds must be between 1 and 1000, got {rounds}"
+        );
+        let opts = bench::BenchOptions {
+            rounds,
+            timeout: std::time::Duration::from_millis(bench_args.timeout_ms.unwrap_or(10_000)),
+        };
+        let report = if let Some(url) = &bench_args.http {
+            let mut headers = Vec::new();
+            for raw in &bench_args.http_headers {
+                let (name, value) = raw.split_once(':').ok_or_else(|| {
+                    anyhow::anyhow!("--http-header must be \"Name: Value\", got {raw:?}")
+                })?;
+                headers.push((name.trim().to_owned(), value.trim().to_owned()));
+            }
+            bench::run_bench_http(url, &headers, &opts).await
+        } else {
+            let mut env = Vec::new();
+            for pair in &bench_args.env {
+                env.push(config::parse_env_pair(pair)?);
+            }
+            bench::run_bench_stdio(&bench_args.command, &env, &opts).await
+        };
+        if bench_args.json {
             println!(
                 "{}",
                 serde_json::to_string_pretty(&report.to_json()).unwrap()

@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `bench` subcommand: cold-start latency benchmark over repeated
+  fresh connections (`bench [--rounds N] -- <command>`, default 10
+  rounds; `bench --http <url>` for Streamable HTTP, fresh session
+  per round). Each round runs `initialize` (spawn included for
+  stdio) → `tools/list` → `ping`; reports min/median/p95/max per
+  phase, per-phase and overall success rates, first failure
+  reasons, and a plain-language verdict. `--json` for CI latency
+  gates, `--env` / `--http-header` / `--timeout-ms` like doctor.
+  Exit 0 only when every round fully succeeded, 1 otherwise.
+
 - `doctor` subcommand: step-by-step MCP server diagnosis —
   command-on-PATH resolution, spawn, `initialize` handshake with
   latency, `tools/list` count/names, `ping`, stdout-purity warning,

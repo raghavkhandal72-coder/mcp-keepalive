@@ -221,10 +221,10 @@ fn is_executable(path: &Path) -> bool {
     }
 }
 
-fn initialize_request() -> Value {
+pub(crate) fn initialize_request(id: &str) -> Value {
     json!({
         "jsonrpc": "2.0",
-        "id": "__mcp_keepalive_doctor__",
+        "id": id,
         "method": "initialize",
         "params": {
             "protocolVersion": "2024-11-05",
@@ -331,7 +331,11 @@ pub async fn run_doctor_stdio(
     // 3. Initialize handshake + latency.
     let started = Instant::now();
     let init = async {
-        write_line(&mut process.stdin, &initialize_request()).await?;
+        write_line(
+            &mut process.stdin,
+            &initialize_request("__mcp_keepalive_doctor__"),
+        )
+        .await?;
         read_response(
             &mut lines,
             "__mcp_keepalive_doctor__",
@@ -546,13 +550,16 @@ pub async fn run_doctor_stdio(
     report
 }
 
-async fn write_line(stdin: &mut tokio::process::ChildStdin, message: &Value) -> Result<()> {
+pub(crate) async fn write_line(
+    stdin: &mut tokio::process::ChildStdin,
+    message: &Value,
+) -> Result<()> {
     stdin.write_all(format!("{message}\n").as_bytes()).await?;
     stdin.flush().await?;
     Ok(())
 }
 
-async fn read_response(
+pub(crate) async fn read_response(
     lines: &mut tokio::io::Lines<BufReader<&mut tokio::process::ChildStdout>>,
     id: &str,
     timeout: Duration,
@@ -650,7 +657,7 @@ pub async fn run_doctor_http(
     // Initialize.
     let started = Instant::now();
     let mut handshake_ok = false;
-    match post(initialize_request(), None, None).await {
+    match post(initialize_request("__mcp_keepalive_doctor__"), None, None).await {
         Ok((status, new_session, body)) => {
             session_id = new_session;
             match parse_http_message(&body, "__mcp_keepalive_doctor__") {
@@ -830,7 +837,7 @@ pub async fn run_doctor_http(
 
 /// Extract the JSON-RPC message with `id` from an HTTP body that is
 /// either plain JSON or an SSE stream (`data:` lines).
-fn parse_http_message(body: &str, id: &str) -> Option<Value> {
+pub(crate) fn parse_http_message(body: &str, id: &str) -> Option<Value> {
     if let Ok(value) = serde_json::from_str::<Value>(body.trim()) {
         if value.get("id").and_then(Value::as_str) == Some(id) {
             return Some(value);

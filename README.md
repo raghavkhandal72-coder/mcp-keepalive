@@ -63,6 +63,7 @@ the tool list may have changed. **The client connection never drops.**
 | 🧼 **Protocol-clean** | Stdout carries MCP traffic only. All logs go to stderr or `--log-file`; upstream stderr is forwarded into the log stream. |
 | 🩺 **Health check** | `--check` spawns the server once, runs a real `initialize` + `tools/list`, prints a report, exits 0/1 — prove a command speaks MCP before wiring it into a client. |
 | 🔍 **Doctor** | `mcp-keepalive doctor -- <command>` diagnoses step by step — command on PATH, spawn, handshake latency, `tools/list`, `ping`, clean shutdown — PASS/WARN/FAIL with a fix hint per failure, `--json` for CI, `--http` for remote endpoints. |
+| ⏱️ **Bench** | `mcp-keepalive bench --rounds 20 -- <command>` measures cold start over fresh connections — `initialize`/`tools/list`/`ping` min/median/p95/max + success rate + verdict, `--json` for CI latency gates, `--http` for remote endpoints. |
 | 📊 **Stats file** | `--stats-file` mirrors restarts, requests, replays, uptime, and state to JSON (atomic writes) for dashboards and shell prompts. |
 | 🛑 **Crash-loop budget** | `--max-restarts-per-minute` caps restarts in a rolling window; `--jitter-ms` spreads restart timing. |
 | ⚙️ **Config + env** | Optional JSON `--config` file (command, env, every flag) and repeatable `--env KEY=VALUE` upstream overrides. CLI always wins. |
@@ -291,6 +292,9 @@ Subcommands:
   doctor [--http URL] [--json]      Step-by-step diagnosis with
          [--timeout-ms MS]          PASS/WARN/FAIL + fix hints.
          [--env KEY=VALUE] -- <COMMAND>
+  bench [--rounds N] [--http URL]   Cold-start latency over fresh
+         [--json] -- <COMMAND>      connections: min/median/p95/max
+                                    per phase + success rate.
   tui --replay <FILE>               2-pane recorded-session viewer.
   demo                              Self-contained crash-recovery demo.
   completions <SHELL>               Shell completions.
@@ -375,6 +379,32 @@ exiting. On failure it prints the server's last stderr lines.
 HTTP endpoints (including session-DELETE shutdown), and `--json`
 emits the report machine-readably. Exit 0 = no FAIL (warnings
 allowed), 1 = at least one FAIL.
+
+**Measure cold start with bench** — every round is a fresh process
+(or fresh HTTP session), so these are the latencies a client — or a
+keepalive restart — actually pays (real output, same mock server):
+
+```console
+$ mcp-keepalive bench --rounds 5 -- python3 examples/mock_mcp_server.py
+⏱  mcp-keepalive bench
+   target: python3 examples/mock_mcp_server.py
+   rounds: 5 (fresh connection each round)
+
+  phase                min    median       p95       max  success
+  initialize        38.9ms    39.9ms    48.6ms    48.6ms  100% (5/5)
+  tools/list         0.2ms     0.2ms     0.3ms     0.3ms  100% (5/5)
+  ping               0.1ms     0.1ms     0.1ms     0.1ms  100% (5/5)
+  total             46.0ms    48.6ms    56.3ms    56.3ms  100% (5/5)
+
+  5/5 rounds fully succeeded (100%)
+  verdict: excellent — snappy cold start, safe to wrap
+```
+
+`initialize` includes process spawn. `--rounds` defaults to 10
+(1–1000), `--env` / `--http` / `--http-header` work like doctor,
+and `--json` emits per-phase samples/failures/success-rate and
+min/median/p95/max for CI. Exit 0 only when every round fully
+succeeded, 1 otherwise; failures list the first few errors.
 
 **Watch it work** with `--stats-file`. After the crash-recovery demo
 above, the snapshot reads (real output, trimmed):
