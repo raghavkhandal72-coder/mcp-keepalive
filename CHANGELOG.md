@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Stay-in-the-loop notifications (all opt-in, stdout untouched):
+  friendly stderr `connected — thank you for connecting` line after
+  the handshake (`--quiet` hides it), `--bell` terminal ring on
+  crash/restart/give-up, `--sound` stronger chime including a
+  connect chime, and `--notify-webhook <URL>` best-effort throttled
+  JSON lifecycle events (connected/crashed/restarted/gave_up) with
+  no tool arguments/results/secrets, HTTPS-only except localhost.
+  Works in stdio and `--http` modes; config keys `bell`, `sound`,
+  `quiet`, `notify-webhook`.
+
 - `--http <url> [--http-header "Name: Value"]...`: Streamable HTTP
   transport mode. Client side stays stdio JSON-RPC; upstream POSTs
   with `Mcp-Session-Id` preservation, JSON + SSE response parsing,

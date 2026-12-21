@@ -19,6 +19,7 @@ mod demo;
 mod http;
 mod init;
 mod jsonrpc;
+mod notify;
 mod proxy;
 mod record;
 mod rehydrator;
@@ -167,6 +168,29 @@ struct Args {
     /// Example: mcp-keepalive --http https://example.com/mcp
     #[arg(long, value_name = "URL", conflicts_with_all = ["check", "replay"])]
     http: Option<String>,
+
+    /// Ring the terminal bell (stderr) when the upstream crashes,
+    /// restarts, or the proxy gives up. Off by default; stdout is
+    /// never touched.
+    #[arg(long)]
+    bell: bool,
+
+    /// Stronger opt-in chime: bells on connect (thank-you chime),
+    /// crash, restart, and give-up. Off by default.
+    #[arg(long)]
+    sound: bool,
+
+    /// POST lifecycle events (connected/crashed/restarted/gave_up)
+    /// as JSON to this URL. Best-effort, throttled, and never
+    /// includes tool arguments/results or secrets. https:// only
+    /// (http:// allowed for localhost).
+    #[arg(long, value_name = "URL")]
+    notify_webhook: Option<String>,
+
+    /// Suppress the friendly "connected — thank you" stderr line.
+    /// Does not affect --bell/--sound/--notify-webhook.
+    #[arg(long)]
+    quiet: bool,
 
     /// Extra HTTP header for --http mode ("Name: Value"), e.g.
     /// --http-header "Authorization: Bearer …". Repeatable.
@@ -384,6 +408,17 @@ async fn main() -> Result<()> {
         env.push((key, value));
     }
 
+    let notify = notify::NotifyConfig {
+        bell: args.bell || file.bell.unwrap_or(false),
+        sound: args.sound || file.sound.unwrap_or(false),
+        webhook: args
+            .notify_webhook
+            .clone()
+            .or_else(|| file.notify_webhook.clone()),
+        quiet: args.quiet || file.quiet.unwrap_or(false),
+    };
+    notify.validate()?;
+
     init_logging(log_file.as_ref(), log_format)?;
 
     if let Some(url) = &args.http {
@@ -403,6 +438,7 @@ async fn main() -> Result<()> {
             jitter_ms,
             stats_file,
             record_file,
+            notify,
         })
         .await;
         if let Err(err) = result {
@@ -459,6 +495,7 @@ async fn main() -> Result<()> {
         max_restarts_per_minute,
         jitter_ms,
         record_file,
+        notify,
     })
     .await;
     if let Err(err) = result {

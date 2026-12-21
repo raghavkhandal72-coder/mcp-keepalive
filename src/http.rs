@@ -37,6 +37,7 @@ use tokio::sync::{mpsc, Mutex};
 use tracing::{info, warn};
 
 use crate::jsonrpc;
+use crate::notify::{Notifier, NotifyConfig, NotifyEvent};
 use crate::record::{Direction, Recorder};
 use crate::rehydrator::Rehydrator;
 use crate::stats::Stats;
@@ -53,6 +54,8 @@ pub struct HttpConfig {
     pub jitter_ms: u64,
     pub stats_file: Option<PathBuf>,
     pub record_file: Option<PathBuf>,
+    /// Opt-in bell/chime/webhook lifecycle notifications.
+    pub notify: NotifyConfig,
 }
 
 #[derive(Default)]
@@ -69,6 +72,7 @@ struct Session {
 
 struct Shared {
     config: HttpConfig,
+    notifier: Notifier,
     client: reqwest::Client,
     session: Mutex<Session>,
     stats: Mutex<Stats>,
@@ -335,6 +339,12 @@ async fn reinitialize(shared: &Arc<Shared>, stale_session: Option<String>) -> bo
                 .record_event("session_rehydrated", serde_json::json!({}))
                 .await;
             shared.write_stats("ready").await;
+            let restarts = shared.stats.lock().await.restarts;
+            shared.notifier.emit(
+                NotifyEvent::Restarted,
+                restarts,
+                Some("HTTP session re-initialized after reconnect"),
+            );
             // Tools may differ on the new session.
             shared
                 .send_client(Rehydrator::tools_list_changed_notification())
@@ -391,6 +401,8 @@ async fn deliver(shared: Arc<Shared>, message: Value) {
                             shared.session.lock().await.established = true;
                             info!("MCP HTTP session established");
                             shared.write_stats("ready").await;
+                            let restarts = shared.stats.lock().await.restarts;
+                            shared.notifier.emit(NotifyEvent::Connected, restarts, None);
                         }
                     }
                     shared.send_client(upstream_message).await;
@@ -424,8 +436,20 @@ async fn deliver(shared: Arc<Shared>, message: Value) {
                     .record_event("crash", serde_json::json!({"reason": reason}))
                     .await;
                 shared.write_stats("down").await;
+                {
+                    let restarts = shared.stats.lock().await.restarts;
+                    shared
+                        .notifier
+                        .emit(NotifyEvent::Crashed, restarts, Some(&reason));
+                }
 
                 if unreachable_since.elapsed() >= buffer_timeout && !first_attempt {
+                    let restarts = shared.stats.lock().await.restarts;
+                    shared.notifier.emit(
+                        NotifyEvent::GaveUp,
+                        restarts,
+                        Some("upstream unavailable, buffered request timed out"),
+                    );
                     shared.stats.lock().await.buffered_expired += 1;
                     if jsonrpc::is_request(&message) {
                         if let Some(id) = jsonrpc::id(&message).cloned() {
@@ -442,6 +466,12 @@ async fn deliver(shared: Arc<Shared>, message: Value) {
                 }
                 first_attempt = false;
                 let Some(delay) = backoff.next_delay() else {
+                    let restarts = shared.stats.lock().await.restarts;
+                    shared.notifier.emit(
+                        NotifyEvent::GaveUp,
+                        restarts,
+                        Some("max retries exceeded"),
+                    );
                     if jsonrpc::is_request(&message) {
                         if let Some(id) = jsonrpc::id(&message).cloned() {
                             shared
@@ -594,8 +624,10 @@ pub async fn run(config: HttpConfig) -> Result<()> {
         None => None,
     };
     let (out_tx, mut out_rx) = mpsc::channel::<Value>(256);
+    let notifier = Notifier::new(config.notify.clone());
     let shared = Arc::new(Shared {
         config,
+        notifier,
         client,
         session: Mutex::new(Session::default()),
         stats: Mutex::new(Stats::new()),

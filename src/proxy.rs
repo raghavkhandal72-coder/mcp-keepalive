@@ -28,6 +28,7 @@ use tracing::{debug, info, warn};
 
 use crate::buffer::RequestBuffer;
 use crate::jsonrpc;
+use crate::notify::{Notifier, NotifyConfig, NotifyEvent};
 use crate::record::{Direction, Recorder};
 use crate::rehydrator::Rehydrator;
 use crate::stats::Stats;
@@ -49,6 +50,8 @@ pub struct ProxyConfig {
     pub jitter_ms: u64,
     /// Optional session recording file (JSONL, append mode).
     pub record_file: Option<PathBuf>,
+    /// Opt-in bell/chime/webhook lifecycle notifications.
+    pub notify: NotifyConfig,
 }
 
 enum ClientEvent {
@@ -194,6 +197,7 @@ struct Proxy {
     backoff: Backoff,
     restart_budget: RestartBudget,
     stats: Stats,
+    notifier: Notifier,
     recorder: Option<Recorder>,
     wake_detector: WakeDetector,
 
@@ -223,6 +227,7 @@ impl Proxy {
         let buffer = RequestBuffer::new(Duration::from_millis(config.buffer_timeout_ms));
         let backoff = Backoff::new(config.max_retries).with_jitter(config.jitter_ms);
         let restart_budget = RestartBudget::new(config.max_restarts_per_minute);
+        let notifier = Notifier::new(config.notify.clone());
         Self {
             config,
             upstream_events,
@@ -235,6 +240,7 @@ impl Proxy {
             backoff,
             restart_budget,
             stats: Stats::new(),
+            notifier,
             recorder,
             wake_detector: WakeDetector::new(Duration::from_secs(15)),
             rehydrator: Rehydrator::new(),
@@ -296,6 +302,11 @@ impl Proxy {
                     serde_json::json!({"error": err.to_string()}),
                 );
                 self.state = State::Down;
+                self.notifier.emit(
+                    NotifyEvent::Crashed,
+                    self.stats.restarts,
+                    Some("failed to spawn upstream"),
+                );
                 return self.schedule_restart_or_give_up().await;
             }
         };
@@ -396,6 +407,8 @@ impl Proxy {
         );
         self.stats.last_death_reason = Some(reason.to_string());
         self.record_event("crash", serde_json::json!({"reason": reason}));
+        self.notifier
+            .emit(NotifyEvent::Crashed, self.stats.restarts, Some(reason));
 
         if let Some(mut handle) = self.upstream.take() {
             supervisor::shutdown_child(&mut handle.child).await;
@@ -467,6 +480,8 @@ impl Proxy {
     /// write final stats, then exit with an error.
     async fn give_up(&mut self, why: &str) -> Result<()> {
         self.record_event("give_up", serde_json::json!({"reason": why}));
+        self.notifier
+            .emit(NotifyEvent::GaveUp, self.stats.restarts, Some(why));
         for message in self.buffer.drain() {
             if jsonrpc::is_request(&message) {
                 if let Some(id) = jsonrpc::id(&message).cloned() {
@@ -626,6 +641,11 @@ impl Proxy {
                             .handle_upstream_death("write of notifications/initialized failed")
                             .await;
                     }
+                    self.notifier.emit(
+                        NotifyEvent::Restarted,
+                        self.stats.restarts,
+                        Some("session rehydrated after restart"),
+                    );
                     return self.become_ready(true).await;
                 }
             }
@@ -650,6 +670,8 @@ impl Proxy {
                         self.session_established = true;
                         self.backoff.reset();
                         info!("MCP session established");
+                        self.notifier
+                            .emit(NotifyEvent::Connected, self.stats.restarts, None);
                     }
                 }
             }

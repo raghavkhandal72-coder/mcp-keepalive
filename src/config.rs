@@ -21,6 +21,14 @@ pub struct FileConfig {
     pub stats_file: Option<String>,
     /// Session recording file (JSONL), as with `--record`.
     pub record: Option<String>,
+    /// Ring the terminal bell on crash/restart/give-up (`--bell`).
+    pub bell: Option<bool>,
+    /// Stronger opt-in chime (`--sound`).
+    pub sound: Option<bool>,
+    /// Suppress the friendly connected line (`--quiet`).
+    pub quiet: Option<bool>,
+    /// Lifecycle webhook URL (`--notify-webhook`).
+    pub notify_webhook: Option<String>,
     /// Environment variables set (or overridden) for the upstream.
     #[serde(default)]
     pub env: BTreeMap<String, String>,

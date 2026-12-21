@@ -275,6 +275,13 @@ Options:
                                     a remote MCP server (no command).
       --http-header <NAME: VALUE>   Extra header for --http (auth).
                                     Repeatable.
+      --bell                        Ring terminal bell (stderr) on
+                                    crash/restart/give-up. Opt-in.
+      --sound                       Stronger chime, incl. connect
+                                    chime. Opt-in.
+      --notify-webhook <URL>        POST lifecycle events as JSON
+                                    (https, or http on localhost).
+      --quiet                       Hide the friendly connected line.
   -h, --help                        Print help.
   -V, --version                     Print version.
 ```
@@ -391,6 +398,38 @@ Format and semantics: [docs/RECORDING.md](docs/RECORDING.md).
 > Replay re-executes real tool calls; use a scratch environment for
 > tools with side effects.
 
+## 🔔 Stay in the loop
+
+Problem ho toh ring karke bata de — literally, if you opt in:
+
+```sh
+mcp-keepalive --bell --notify-webhook https://hooks.example.com/mcp -- npx -y my-server
+mcp-keepalive --sound -- npx -y my-server   # connect par chime bhi 🎵
+```
+
+- On a successful handshake you get one friendly stderr line —
+  `mcp-keepalive: connected — thank you for connecting 🙏`
+  (`--quiet` hides it).
+- `--bell` rings the terminal bell on **crash**, **restart**, and
+  **give-up** (three rings). `--sound` is the stronger chime and
+  also chimes on connect. Both are **off by default** — a proxy
+  should never make noise you didn't ask for.
+- `--notify-webhook <URL>` POSTs `connected` / `crashed` /
+  `restarted` / `gave_up` events as JSON (`event`, `timestamp_unix`,
+  `restart_count`, sanitized `reason`). Delivery is best-effort,
+  throttled (same event at most once per 10 s, so crash loops don't
+  spam), 5 s timeout, and **never includes tool arguments, tool
+  results, headers, or secrets**. HTTPS only, except `http://` on
+  localhost for local dashboards.
+- Everything here writes to **stderr or the webhook only** —
+  stdout stays 100% raw JSON-RPC, bell or no bell. Works in both
+  stdio and `--http` modes; config-file keys: `bell`, `sound`,
+  `quiet`, `notify-webhook`.
+- Honest limit: the bell is a terminal bell — whether you hear it
+  depends on your terminal settings, and headless/CI runs hear
+  nothing (use the webhook there). There is no song playback; a
+  proxy that plays music by default would be a bug, not a feature.
+
 ## 🛡️ Threat model & non-goals
 
 **What this protects against**
@@ -475,8 +514,15 @@ Ideas and votes welcome in [issues](https://github.com/raghavkhandal72-coder/mcp
 
 ## 🧩 The ecosystem
 
-`mcp-keepalive` is one of four companion projects for people running AI
-agents locally:
+`mcp-keepalive` is the **runtime-survival** layer of a four-repo
+ecosystem for people running AI agents locally. The pieces connect:
+**cybersec-agent-skills** audits your setup, **agent-security-suite**
+guards it at runtime (`mcp-lock` pins tool schemas so they can't
+rug-pull, `pii-shield` redacts before requests leave),
+**pqc-ast** deep-scans your code for quantum-vulnerable crypto, and
+**mcp-keepalive** (this repo) keeps the MCP session itself alive
+through crashes and sleep/wake. Use one, or wire all four together —
+thank you for connecting 🙏
 
 | Project | What it does |
 | --- | --- |
