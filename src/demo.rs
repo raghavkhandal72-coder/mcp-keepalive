@@ -30,7 +30,7 @@ pub fn run() -> Result<()> {
     println!("mcp-keepalive demo — mock server crashes on the 2nd tool call;");
     println!("watch the client still get its response (restart + replay).\n");
     let mut child: Child = Command::new(exe)
-        .arg("--")
+        .args(["--replay-tool", "counter", "--"])
         .arg("python3")
         .arg(&mock)
         .env("MOCK_COUNTER_FILE", &counter)

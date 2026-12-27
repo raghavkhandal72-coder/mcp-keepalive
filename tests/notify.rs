@@ -71,7 +71,7 @@ fn spawn(extra_args: &[&str]) -> (Proxy, PathBuf) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_mcp-keepalive"))
         .args(["--heartbeat-ms", "0", "--buffer-timeout-ms", "15000"])
         .args(extra_args)
-        .args(["--", python])
+        .args(["--replay-tool", "echo", "--", python])
         .arg(&script)
         .arg(&state)
         .stdin(Stdio::piped())

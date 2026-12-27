@@ -105,6 +105,11 @@ struct Args {
     #[arg(long)]
     jitter_ms: Option<u64>,
 
+    /// Permit automatic retries of this exact tool after an uncertain delivery.
+    /// Repeat only for tools that can safely execute more than once.
+    #[arg(long = "replay-tool", value_name = "NAME")]
+    replay_tools: Vec<String>,
+
     /// Set an environment variable for the upstream server
     /// (KEY=VALUE). Repeatable; overrides the inherited environment
     /// and config-file values.
@@ -598,6 +603,7 @@ async fn main() -> Result<()> {
             headers.push((name.trim().to_owned(), value.trim().to_owned()));
         }
         let result = http::run(http::HttpConfig {
+            replay_tools: args.replay_tools,
             url: url.clone(),
             headers,
             max_retries,
@@ -654,6 +660,7 @@ async fn main() -> Result<()> {
     );
 
     let result = proxy::run(ProxyConfig {
+        replay_tools: args.replay_tools,
         command,
         max_retries,
         heartbeat_ms,

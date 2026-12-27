@@ -13,8 +13,8 @@
 //! 5xx, or session loss (HTTP 404 for a known session id, per the
 //! MCP spec), the proxy backs off, replays the cached `initialize`
 //! handshake to obtain a fresh session, sends
-//! `notifications/initialized`, then replays the request that
-//! failed. Replay is at-least-once, exactly like stdio mode: a
+//! `notifications/initialized`, then replays the eligible request that
+//! failed. Tool calls require explicit opt-in. Replay is at-least-once, exactly like stdio mode: a
 //! request the server processed but whose response was lost may
 //! execute twice. A request that cannot reach the server within
 //! `--buffer-timeout-ms` is answered with a JSON-RPC error instead
@@ -52,6 +52,7 @@ pub struct HttpConfig {
     pub heartbeat_ms: u64,
     pub buffer_timeout_ms: u64,
     pub jitter_ms: u64,
+    pub replay_tools: Vec<String>,
     pub stats_file: Option<PathBuf>,
     pub record_file: Option<PathBuf>,
     /// Opt-in bell/chime/webhook lifecycle notifications.
@@ -430,6 +431,23 @@ async fn deliver(shared: Arc<Shared>, message: Value) {
                     PostOutcome::Retryable(reason) => reason.clone(),
                     _ => unreachable!(),
                 };
+                if jsonrpc::protected_call(&message, &shared.config.replay_tools) {
+                    shared
+                        .record_event(
+                            "replay_suppressed",
+                            serde_json::json!({"id":jsonrpc::id(&message)}),
+                        )
+                        .await;
+                    if let Some(id) = jsonrpc::id(&message) {
+                        shared
+                            .send_client(jsonrpc::uncertain_delivery(id.clone()))
+                            .await;
+                    }
+                    if matches!(outcome, PostOutcome::SessionLost) {
+                        reinitialize(&shared, stale_session).await;
+                    }
+                    return;
+                }
                 warn!(reason, "upstream HTTP connection lost; will reconnect");
                 shared.stats.lock().await.last_death_reason = Some(reason.clone());
                 shared
@@ -616,6 +634,8 @@ pub async fn run(config: HttpConfig) -> Result<()> {
         config.url
     );
     let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
         .connect_timeout(Duration::from_secs(10))
         .build()
         .context("failed to build HTTP client")?;

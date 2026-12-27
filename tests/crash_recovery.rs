@@ -149,7 +149,16 @@ fn temp_dir() -> PathBuf {
 }
 
 #[test]
-fn recovers_from_upstream_crash_without_dropping_the_request() {
+fn replays_only_explicitly_allowed_calls() {
+    recovery(true);
+}
+
+#[test]
+fn does_not_duplicate_an_action_after_crash() {
+    recovery(false);
+}
+
+fn recovery(allow: bool) {
     let dir = temp_dir();
     let script = dir.join("mock_server.py");
     let state = dir.join("call-count.txt");
@@ -157,6 +166,11 @@ fn recovers_from_upstream_crash_without_dropping_the_request() {
 
     let python = if cfg!(windows) { "python" } else { "python3" };
     let mut child = Command::new(env!("CARGO_BIN_EXE_mcp-keepalive"))
+        .args(if allow {
+            vec!["--replay-tool", "echo"]
+        } else {
+            vec![]
+        })
         .args([
             "--heartbeat-ms",
             "1000",
@@ -222,7 +236,16 @@ fn recovers_from_upstream_crash_without_dropping_the_request() {
     // Second call crashes the upstream mid-request. The proxy must
     // restart it, replay the handshake, replay this very request, and
     // deliver the response (the mock's counter makes it "call 3").
-    assert_eq!(client.tool_call(3, "survive"), "call 3: survive");
+    if allow {
+        assert_eq!(client.tool_call(3, "survive"), "call 3: survive");
+    } else {
+        client
+            .send(&json!({"jsonrpc":"2.0","method":"tools/call","id":3,"params":{"name":"echo"}}));
+        assert_eq!(client.await_response(3)["error"]["code"], -32004);
+        // The counter was incremented before the crash. The next request
+        // must be the third call, even when buffered during restart.
+        assert_eq!(client.tool_call(4, "again"), "call 3: again");
+    }
 
     // The client was told the tool list may have changed.
     assert!(
@@ -235,7 +258,9 @@ fn recovers_from_upstream_crash_without_dropping_the_request() {
     );
 
     // The session is fully usable after recovery.
-    assert_eq!(client.tool_call(4, "again"), "call 4: again");
+    if allow {
+        assert_eq!(client.tool_call(4, "again"), "call 4: again");
+    }
 
     // Clean shutdown on client disconnect.
     drop(client.stdin);
