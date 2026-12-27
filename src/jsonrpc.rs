@@ -80,9 +80,40 @@ pub fn request(id: Value, method: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "method": method })
 }
 
+/// An attempted write can reach the server even when the response is lost.
+/// Fail closed on malformed calls and batches containing a protected tool.
+pub fn protected_call(message: &Value, allowed: &[String]) -> bool {
+    if let Some(batch) = message.as_array() {
+        return batch.iter().any(|m| protected_call(m, allowed));
+    }
+    method(message) == Some("tools/call")
+        && !message
+            .pointer("/params/name")
+            .and_then(Value::as_str)
+            .is_some_and(|name| !name.is_empty() && allowed.iter().any(|item| item == name))
+}
+
+pub fn uncertain_delivery(id: Value) -> Value {
+    error_response(id, -32004, "mcp-keepalive: tool outcome unknown; automatic retry suppressed. Check upstream state before retrying.")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_named_tools_are_replayable() {
+        let allowed = vec!["lookup".to_owned()];
+        let mut call = request(json!("job"), "tools/call");
+        assert!(protected_call(&call, &allowed));
+        call["params"] = json!({"name":"lookup"});
+        assert!(!protected_call(&call, &allowed));
+        assert!(protected_call(&call, &[]));
+        call["params"]["name"] = json!("Lookup");
+        assert!(protected_call(&call, &allowed));
+        assert!(!protected_call(&request(json!(1), "tools/list"), &[]));
+        assert_eq!(uncertain_delivery(json!("job"))["id"], "job");
+    }
 
     #[test]
     fn classifies_requests_notifications_and_responses() {

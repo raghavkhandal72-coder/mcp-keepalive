@@ -48,6 +48,7 @@ pub struct ProxyConfig {
     pub max_restarts_per_minute: u32,
     /// Random extra restart delay, 0..=jitter_ms.
     pub jitter_ms: u64,
+    pub replay_tools: Vec<String>,
     /// Optional session recording file (JSONL, append mode).
     pub record_file: Option<PathBuf>,
     /// Opt-in bell/chime/webhook lifecycle notifications.
@@ -425,8 +426,13 @@ impl Proxy {
         }
         self.upstream_started_at = None;
 
-        if !self.inflight.is_empty() {
-            let orphaned: Vec<Value> = self.inflight.drain(..).collect();
+        let mut orphaned = Vec::new();
+        while let Some(message) = self.inflight.pop_front() {
+            if !self.suppress_replay(&message).await {
+                orphaned.push(message);
+            }
+        }
+        if !orphaned.is_empty() {
             info!(
                 count = orphaned.len(),
                 "re-queueing in-flight requests for replay after restart"
@@ -514,6 +520,21 @@ impl Proxy {
         Ok(())
     }
 
+    async fn suppress_replay(&mut self, message: &Value) -> bool {
+        if !jsonrpc::protected_call(message, &self.config.replay_tools) {
+            return false;
+        }
+        self.record_event(
+            "replay_suppressed",
+            serde_json::json!({"id": jsonrpc::id(message)}),
+        );
+        if let Some(id) = jsonrpc::id(message) {
+            self.write_client(&jsonrpc::uncertain_delivery(id.clone()))
+                .await;
+        }
+        true
+    }
+
     async fn flush_buffer(&mut self) -> Result<()> {
         if self.buffer.is_empty() {
             return Ok(());
@@ -524,10 +545,12 @@ impl Proxy {
             if self.write_upstream(message).await.is_ok() {
                 self.track_inflight(message);
             } else {
-                // Put the failed message and everything after it back;
+                // A failed write may have reached the server. Later messages
+                // are still unsent and can always be queued.
+                let start = index + usize::from(self.suppress_replay(message).await);
                 // handle_upstream_death prepends the in-flight ones, so
                 // overall order is preserved.
-                self.buffer.push_front_many(messages[index..].to_vec());
+                self.buffer.push_front_many(messages[start..].to_vec());
                 return self
                     .handle_upstream_death("write to upstream failed during flush")
                     .await;
@@ -565,7 +588,9 @@ impl Proxy {
             if self.write_upstream(&message).await.is_ok() {
                 self.track_inflight(&message);
             } else {
-                self.buffer.push(message);
+                if !self.suppress_replay(&message).await {
+                    self.buffer.push(message);
+                }
                 self.handle_upstream_death("write to upstream failed")
                     .await?;
             }

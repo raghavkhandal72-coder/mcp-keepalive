@@ -92,6 +92,7 @@ fn spawn_mock() -> (u16, Arc<Mutex<Vec<String>>>) {
                 "notifications/initialized" => {
                     respond(&mut stream, "202 Accepted", "", "");
                 }
+                "tools/call" => respond(&mut stream, "503 Unavailable", "", ""),
                 "tools/list" if session_id == "sess-1" => {
                     // Session terminated server-side.
                     respond(&mut stream, "404 Not Found", "", "session terminated");
@@ -192,6 +193,20 @@ fn http_session_loss_reinitializes_and_replays() {
     let result = msgs.iter().find(|m| m["id"] == 2).unwrap();
     assert_eq!(result["result"]["tools"][0]["name"], "echo");
 
+    send(
+        &mut stdin,
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"charge"}}),
+    );
+    let msgs = read_until(&mut child, "\"id\":3");
+    assert_eq!(msgs.last().unwrap()["error"]["code"], -32004);
+    assert_eq!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|s| s.starts_with("tools/call"))
+            .count(),
+        1
+    );
     drop(stdin);
     let _ = child.wait();
 

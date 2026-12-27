@@ -8,7 +8,7 @@
 
 A zero-config proxy that keeps your AI client's MCP connection alive while the
 server behind it crashes, restarts, or wakes up stale — replaying the handshake
-and your in-flight requests so the session never notices.
+and eligible in-flight requests.
 
 [![CI](https://github.com/raghavkhandal72-coder/mcp-keepalive/actions/workflows/ci.yml/badge.svg)](https://github.com/raghavkhandal72-coder/mcp-keepalive/actions/workflows/ci.yml)
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/raghavkhandal72-coder/mcp-keepalive/badge)](https://securityscorecards.dev/viewer/?uri=github.com/raghavkhandal72-coder/mcp-keepalive)
@@ -49,7 +49,7 @@ mcp-keepalive -- npx -y @modelcontextprotocol/server-filesystem /path/to/dir
 
 `mcp-keepalive` sits transparently between client and server. When the server
 dies, it restarts it in the background, replays the MCP `initialize`
-handshake, re-delivers buffered and in-flight requests, and tells the client
+handshake, re-delivers buffered and eligible in-flight requests, and tells the client
 the tool list may have changed. **The client connection never drops.**
 
 | | |
@@ -57,7 +57,7 @@ the tool list may have changed. **The client connection never drops.**
 | 🔌 **Zero config** | Prefix your existing command with `mcp-keepalive --`. No config file, no code changes, any stdio MCP server (Node, Python, Go, Rust…). |
 | ♻️ **Crash recovery** | Detects EOF, failed writes, and unanswered heartbeat pings; restarts with exponential backoff (100 ms → 5 s cap). |
 | 🤝 **Session rehydration** | Caches `initialize` + `notifications/initialized` and replays them to the new process under an internal id — no duplicate responses. |
-| 📥 **Request replay** | In-flight requests orphaned by a crash, plus anything sent while the server was down, are flushed in original order after restart. |
+| 📥 **Request replay** | Eligible in-flight requests orphaned by a crash, plus anything sent while the server was down, are flushed in original order after restart. |
 | 🌙 **Sleep/wake aware** | Wall-clock vs monotonic-clock divergence detects OS sleep and proactively restarts a possibly-stale upstream. |
 | 🔔 **Hot-reload friendly** | Emits `notifications/tools/list_changed` after recovery, so edited servers' new tools show up without a client restart. |
 | 🧼 **Protocol-clean** | Stdout carries MCP traffic only. All logs go to stderr or `--log-file`; upstream stderr is forwarded into the log stream. |
@@ -71,6 +71,26 @@ the tool list may have changed. **The client connection never drops.**
 | 🎬 **Record & replay** | `--record session.jsonl` captures every message + crash/restart event; `--replay` re-runs it against a fresh server with no AI client and diffs the responses. [Format](docs/RECORDING.md) |
 | 🖥️ **Session TUI** | `mcp-keepalive tui --replay session.jsonl` opens a 2-pane terminal viewer: session timeline (crash/restart/rehydration) on the left, event JSON + stats on the right. Human-only subcommand — proxy stdout stays 100% raw JSON-RPC. |
 | 🦀 **Single Rust binary** | No runtime dependencies. Clean shutdown on client disconnect, SIGINT, and SIGTERM; no orphaned servers (`kill_on_drop`). |
+
+## Protecting tool actions after a disconnect
+
+**Behavior change for stdio and HTTP.** A server can commit an action and
+crash before returning its result. The proxy now suppresses automatic retries
+of attempted `tools/call` requests by default. On recovery, JSON-RPC error
+`-32004` means the outcome is unknown. Check the server before repeating
+the action. Unsent queued calls are still delivered. HTTP redirects are
+disabled, so configure the final endpoint directly.
+
+Opt in only for tools that can safely run twice. Names are exact and
+case-sensitive. The demo explicitly opts in its mock counter.
+
+```sh
+mcp-keepalive --replay-tool lookup --replay-tool search -- my-server
+```
+
+This guards automatic transport recovery, not new requests sent by a
+client or explicit playback using `--replay`. For end-to-end deduplication
+use server-side idempotency keys.
 
 ## 📦 Install
 
@@ -202,7 +222,7 @@ sequenceDiagram
     C->>K: initialize
     K->>S: initialize (cached for replay)
     S-->>C: initialize result
-    C->>K: tools/call (in-flight)
+    C->>K: tools/call (explicitly allowed)
     K->>S: tools/call
     S--xK: 💥 crash (EOF)
     Note over K: request re-queued,<br/>client connection held open
@@ -223,7 +243,7 @@ sequenceDiagram
 4. **Restart with backoff.** Respawn after 100 ms, doubling per consecutive
    failure up to 5 s. A healthy session (or 30 s+ uptime) resets the budget.
 5. **Rehydration + replay.** The handshake is replayed under an internal id,
-   buffered/in-flight requests flush in original order, and the client gets
+   eligible buffered/in-flight requests flush in original order, and the client gets
    `notifications/tools/list_changed`.
 
 ## ⚖️ How it compares
@@ -323,7 +343,7 @@ $ mcp-keepalive --http https://example.com/mcp \
   forward hote hain (server 405 de toh bina stream ke chalta hai).
 - Connection loss, 5xx, ya session expiry (404) par exponential
   backoff ke baad cached `initialize` handshake replay karke fresh
-  session banta hai, phir failed request replay hoti hai
+  session banta hai, phir eligible failed request replay hoti hai
   (at-least-once, stdio mode jaisa hi). Client ko
   `notifications/tools/list_changed` milta hai.
 - Heartbeat `ping` failed ho toh session proactively re-initialize
